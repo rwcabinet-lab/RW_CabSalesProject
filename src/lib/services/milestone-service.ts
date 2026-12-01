@@ -113,7 +113,168 @@ async function fetchMilestonesInTx(
 }
 
 export const MilestoneService = {
-  async getMilestonesByProjectIds(projectIds?: string[]): Promise<Record<string, ProjectMilestoneItem[]>> {
+  /**
+   * 檢核單一案場是否已到達 5-1【生產】之「預定出貨」台灣時間凌晨 00:00（plannedDueDate <= 今日）：
+   * - 若未達觸發條件，零額外 DB 查詢直接回傳時程評估結果
+   * - 若已達觸發條件，於交易鎖內將 5-1 標記完成（實際完成日＝預定出貨日）、啟動 5-2【出貨】並派發出貨待辦、同步更新專案階段
+   */
+  async settleSingleProjectDueProduction(
+    projectId: string,
+    currentList: ProjectMilestoneItem[],
+    currentDate: Date = new Date(),
+    fallbackSalesRepId?: string | null,
+  ): Promise<{
+    milestones: ProjectMilestoneItem[];
+    transitioned: boolean;
+    newCurrentStage?: string;
+    isDelayed: boolean;
+  }> {
+    const todayStr = getTaiwanDateString(currentDate);
+    const isLost = currentList.some((m) => m.stageCode === "X-2" && m.status === "COMPLETED");
+    const sortedCheck = [...currentList].sort((a, b) => a.stageOrder - b.stageOrder);
+    const prodIdx = sortedCheck.findIndex((m) => m.stageCode === "5-1");
+    const prodItem = prodIdx >= 0 ? sortedCheck[prodIdx] : undefined;
+    const canAutoSettle = Boolean(
+      !isLost &&
+      prodItem &&
+      (prodItem.status === "IN_PROGRESS" || prodItem.status === "OVERDUE") &&
+      prodItem.plannedDueDate &&
+      prodItem.plannedDueDate.slice(0, 10) <= todayStr &&
+      sortedCheck.slice(0, prodIdx).every((p) => p.status === "COMPLETED" || ["X-1", "X-2"].includes(p.stageCode)),
+    );
+
+    if (!canAutoSettle) {
+      const evaluated = ScheduleEngine.evaluateMilestones(currentList, currentDate, isLost);
+      return { milestones: evaluated.milestones, transitioned: false, isDelayed: evaluated.isDelayed };
+    }
+
+    const defaultDays = await ConfigService.getMilestoneDefaultDays();
+
+    return prisma.$transaction(
+      async (tx) => {
+        await lockProjectInTx(tx, projectId);
+        const latestList = await fetchMilestonesInTx(tx, projectId, currentList);
+        const projectRecord =
+          typeof (tx as unknown as { project?: { findUnique?: unknown } }).project?.findUnique === "function"
+            ? await tx.project.findUnique({
+                where: { id: projectId },
+                select: { salesRepId: true, currentStage: true },
+              })
+            : await prisma.project.findUnique({
+                where: { id: projectId },
+                select: { salesRepId: true, currentStage: true },
+              });
+
+        if (projectRecord?.currentStage === "LOST" || projectRecord?.currentStage === "WRAP_UP") {
+          const evaluated = ScheduleEngine.evaluateMilestones(
+            latestList,
+            currentDate,
+            projectRecord.currentStage === "LOST",
+          );
+          return { milestones: evaluated.milestones, transitioned: false, isDelayed: evaluated.isDelayed };
+        }
+
+        const originalById = new Map(latestList.map((m) => [m.id, m]));
+        const settled = ScheduleEngine.applyDueProductionTransition(latestList, {
+          currentDate,
+          defaultDays,
+          isProjectLost: false,
+        });
+
+        if (!settled.transitioned || !settled.newCurrentStage) {
+          return {
+            milestones: settled.milestones,
+            transitioned: false,
+            isDelayed: settled.isProjectDelayed,
+          };
+        }
+
+        for (const m of settled.milestones) {
+          const orig = originalById.get(m.id);
+          const hasChanged =
+            !orig ||
+            orig.status !== m.status ||
+            orig.actualDueDate !== m.actualDueDate ||
+            orig.plannedDueDate !== m.plannedDueDate;
+          if (hasChanged) {
+            await tx.projectMilestone.update({
+              where: { id: m.id },
+              data: {
+                status: m.status,
+                plannedDueDate: m.plannedDueDate ? new Date(`${m.plannedDueDate.slice(0, 10)}T00:00:00.000Z`) : null,
+                actualDueDate: m.actualDueDate ? new Date(`${m.actualDueDate.slice(0, 10)}T00:00:00.000Z`) : null,
+              },
+            });
+          }
+        }
+
+        if (settled.completedProductionId) {
+          await tx.salesTask.deleteMany({
+            where: { milestoneId: settled.completedProductionId, isCompleted: false },
+          });
+        }
+
+        if (settled.activatedNextId) {
+          const nextMs = settled.milestones.find((m) => m.id === settled.activatedNextId);
+          const origNext = nextMs ? originalById.get(nextMs.id) : undefined;
+          const targetAssigneeId =
+            nextMs?.assignedToId || origNext?.assignedToId || projectRecord?.salesRepId || fallbackSalesRepId;
+          if (nextMs && nextMs.stageCode !== "5-1" && targetAssigneeId) {
+            const isDrawing =
+              nextMs.phase === "PROPOSAL" ||
+              nextMs.phase === "PRE_PROD" ||
+              nextMs.stageCode.startsWith("3-") ||
+              nextMs.stageCode.startsWith("4-");
+            const dueDatetime = nextMs.plannedDueDate
+              ? new Date(`${nextMs.plannedDueDate.slice(0, 10)}T00:00:00.000Z`)
+              : new Date();
+            await tx.salesTask.upsert({
+              where: { milestoneId: nextMs.id },
+              update: {
+                assignedToId: targetAssigneeId,
+                subject: MILESTONE_STAGE_LABELS[nextMs.stageCode as MilestoneStageCode] || "里程碑任務",
+                dueDatetime,
+                isCompleted: false,
+                completedAt: null,
+                resultNotes: null,
+              },
+              create: {
+                projectId,
+                milestoneId: nextMs.id,
+                assignedToId: targetAssigneeId,
+                taskType: isDrawing ? TaskType.DRAWING : TaskType.SITE_VISIT,
+                subject: MILESTONE_STAGE_LABELS[nextMs.stageCode as MilestoneStageCode] || "里程碑任務",
+                dueDatetime,
+                priority: nextMs.priority || TaskPriority.MEDIUM,
+                isCompleted: false,
+              },
+            });
+          }
+        }
+
+        await tx.project.update({
+          where: { id: projectId },
+          data: {
+            currentStage: settled.newCurrentStage as ProjectStage,
+            isDelayed: settled.isProjectDelayed,
+          },
+        });
+
+        return {
+          milestones: settled.milestones,
+          transitioned: true,
+          newCurrentStage: settled.newCurrentStage,
+          isDelayed: settled.isProjectDelayed,
+        };
+      },
+      { maxWait: 10000, timeout: 25000 },
+    );
+  },
+
+  async getMilestonesByProjectIds(
+    projectIds?: string[],
+    currentDate: Date = new Date(),
+  ): Promise<Record<string, ProjectMilestoneItem[]>> {
     if (projectIds && projectIds.length === 0) return {};
     const ms = await prisma.projectMilestone.findMany({
       ...(projectIds ? { where: { projectId: { in: projectIds } } } : {}),
@@ -126,9 +287,13 @@ export const MilestoneService = {
       list.push(mapMilestoneRowToItem(m));
       result[m.projectId] = list;
     }
-    return Object.fromEntries(
-      Object.entries(result).map(([pid, list]) => [pid, ScheduleEngine.evaluateMilestones(list).milestones])
+    const entries = await Promise.all(
+      Object.entries(result).map(async ([pid, list]) => {
+        const settled = await MilestoneService.settleSingleProjectDueProduction(pid, list, currentDate);
+        return [pid, settled.milestones] as const;
+      }),
     );
+    return Object.fromEntries(entries);
   },
 
   async getMilestonesByProjectId(projectId: string): Promise<ProjectMilestoneItem[]> {
@@ -404,7 +569,12 @@ export const MilestoneService = {
     existingMilestones?: ProjectMilestoneItem[],
     customerSalesRep?: { id: string; name: string },
     cascadeShift: boolean = false,
-  ): Promise<{ milestone: ProjectMilestoneItem; allMilestones: ProjectMilestoneItem[] }> {
+  ): Promise<{
+    milestone: ProjectMilestoneItem;
+    allMilestones: ProjectMilestoneItem[];
+    newStage?: string;
+    isDelayed?: boolean;
+  }> {
     const defaultDaysConfig =
       updates.plannedDueDate !== undefined
         ? await ConfigService.getMilestoneDefaultDays()
@@ -436,6 +606,15 @@ export const MilestoneService = {
         }
         if (currentMilestone.status === MilestoneStatus.COMPLETED) {
           throw new ConflictError("已完成的里程碑不可編輯");
+        }
+        if (
+          currentMilestone.stageCode === "5-1" &&
+          (currentMilestone.status === MilestoneStatus.IN_PROGRESS ||
+            currentMilestone.status === MilestoneStatus.OVERDUE) &&
+          updates.plannedDueDate !== undefined &&
+          !updates.plannedDueDate
+        ) {
+          throw new BadRequestError("生產進行中不可清空預定出貨日期");
         }
         if (updates.auditSubmittedAt !== undefined && !AUDIT_STAGE_CODES.has(currentMilestone.stageCode)) {
           throw new BadRequestError("僅需審核項目可設定實際提交審核時間");
@@ -542,6 +721,32 @@ export const MilestoneService = {
           }
         }
 
+        // 防倒掛保護：編輯 5-1「預定出貨」時，確保 5-2「出貨」預定完成日不早於新預定出貨日
+        if (currentMilestone.stageCode === "5-1" && newDueStr) {
+          const m52 = currentFullMilestones.find((m) => m.stageCode === "5-2");
+          if (m52 && m52.status !== MilestoneStatus.COMPLETED) {
+            const shipDefaultDays = Number(defaultDaysConfig["5-2"]) || MILESTONE_DEFAULT_DAYS["5-2"] || 1;
+            const minShipDate = addDaysToDateStr(newDueStr, shipDefaultDays);
+            const existingShiftIdx = pendingShiftedUpdates.findIndex((u) => u.id === m52.id);
+            if (existingShiftIdx >= 0) {
+              const shiftedStr = pendingShiftedUpdates[existingShiftIdx].newDateStr;
+              if (!shiftedStr || shiftedStr < newDueStr) {
+                pendingShiftedUpdates[existingShiftIdx] = { id: m52.id, newDateStr: minShipDate };
+              }
+            } else {
+              const origShipStr = m52.plannedDueDate ? String(m52.plannedDueDate).slice(0, 10) : null;
+              const wasPendingDefaultEstimate = Boolean(
+                currentMilestone.status === MilestoneStatus.PENDING &&
+                  oldDueStr &&
+                  origShipStr === addDaysToDateStr(oldDueStr, shipDefaultDays),
+              );
+              if (!origShipStr || origShipStr < newDueStr || wasPendingDefaultEstimate) {
+                pendingShiftedUpdates.push({ id: m52.id, newDateStr: minShipDate });
+              }
+            }
+          }
+        }
+
         const milestone = await tx.projectMilestone.update({
           where: { id: milestoneId, projectId },
           data: {
@@ -564,7 +769,12 @@ export const MilestoneService = {
           effectiveStatus === MilestoneStatus.IN_PROGRESS ||
           effectiveStatus === MilestoneStatus.OVERDUE;
 
-        if (updates.assignedToId !== undefined) {
+        if (currentMilestone.stageCode === "5-1") {
+          // 5-1 生產為自動計時階段，不派發手動待辦任務
+          await tx.salesTask.deleteMany({
+            where: { milestoneId, isCompleted: false },
+          });
+        } else if (updates.assignedToId !== undefined) {
           if (!updates.assignedToId) {
             await tx.salesTask.deleteMany({ where: { milestoneId } });
           } else if (isActiveStatus) {
@@ -709,27 +919,43 @@ export const MilestoneService = {
       return m;
     });
 
-    const evaluated = ScheduleEngine.evaluateMilestones(currentList);
-    await prisma.project
-      .update({
-        where: { id: projectId },
-        data: { isDelayed: evaluated.isDelayed },
-      })
-      .catch((err) => console.error("Failed to sync project isDelayed on milestone update:", err));
+    const settled = await MilestoneService.settleSingleProjectDueProduction(
+      projectId,
+      currentList,
+      new Date(),
+      customerSalesRep?.id ?? null,
+    );
+    if (!settled.transitioned) {
+      await prisma.project
+        .update({
+          where: { id: projectId },
+          data: { isDelayed: settled.isDelayed },
+        })
+        .catch((err) => console.error("Failed to sync project isDelayed on milestone update:", err));
+    }
 
-    const evaluatedTarget = evaluated.milestones.find((m) => m.id === milestoneId)
+    const evaluatedTarget = settled.milestones.find((m) => m.id === milestoneId)
       || (currentList.find((m) => m.id === milestoneId) as ProjectMilestoneItem);
 
     return {
       milestone: evaluatedTarget,
-      allMilestones: evaluated.milestones,
+      allMilestones: settled.milestones,
+      newStage: settled.transitioned ? settled.newCurrentStage : undefined,
+      isDelayed: settled.isDelayed,
     };
   },
 
   async advanceMilestone(
     projectId: string,
     milestoneId: string,
-    options?: { notes?: string; attachments?: string; completedDate?: string; installationDate?: string; skip?: boolean },
+    options?: {
+      notes?: string;
+      attachments?: string;
+      completedDate?: string;
+      installationDate?: string;
+      shippingDate?: string;
+      skip?: boolean;
+    },
     existingMilestones?: ProjectMilestoneItem[]
   ) {
     const defaultDays = await ConfigService.getMilestoneDefaultDays();
@@ -774,9 +1000,9 @@ export const MilestoneService = {
               });
             }
           }
-          if (milestone.id === milestoneId) {
+          if (milestone.id === milestoneId || (orig && orig.status !== "COMPLETED" && milestone.status === "COMPLETED")) {
             await tx.salesTask.updateMany({
-              where: { milestoneId },
+              where: { milestoneId: milestone.id, isCompleted: false },
               data: {
                 isCompleted: true,
                 completedAt: milestone.actualDueDate ? new Date(milestone.actualDueDate) : new Date(),
@@ -785,31 +1011,37 @@ export const MilestoneService = {
             });
           }
           if (orig && orig.status !== "IN_PROGRESS" && milestone.status === "IN_PROGRESS") {
-            const isDrawing =
-              milestone.phase === "PROPOSAL" ||
-              milestone.phase === "PRE_PROD" ||
-              milestone.stageCode.startsWith("3-") ||
-              milestone.stageCode.startsWith("4-");
-            const targetAssigneeId = milestone.assignedToId || orig?.assignedToId || projectRecord?.salesRepId;
-            if (targetAssigneeId) {
-              await tx.salesTask.upsert({
-                where: { milestoneId: milestone.id },
-                update: {
-                  assignedToId: targetAssigneeId,
-                  dueDatetime: milestone.plannedDueDate ? new Date(`${milestone.plannedDueDate.slice(0, 10)}T00:00:00.000Z`) : new Date(),
-                  isCompleted: false,
-                },
-                create: {
-                  projectId,
-                  milestoneId: milestone.id,
-                  assignedToId: targetAssigneeId,
-                  taskType: isDrawing ? TaskType.DRAWING : TaskType.SITE_VISIT,
-                  subject: MILESTONE_STAGE_LABELS[milestone.stageCode as MilestoneStageCode] || "里程碑任務",
-                  dueDatetime: milestone.plannedDueDate ? new Date(`${milestone.plannedDueDate.slice(0, 10)}T00:00:00.000Z`) : new Date(),
-                  priority: milestone.priority || TaskPriority.MEDIUM,
-                  isCompleted: false,
-                },
+            if (milestone.stageCode === "5-1") {
+              await tx.salesTask.deleteMany({
+                where: { milestoneId: milestone.id, isCompleted: false },
               });
+            } else {
+              const isDrawing =
+                milestone.phase === "PROPOSAL" ||
+                milestone.phase === "PRE_PROD" ||
+                milestone.stageCode.startsWith("3-") ||
+                milestone.stageCode.startsWith("4-");
+              const targetAssigneeId = milestone.assignedToId || orig?.assignedToId || projectRecord?.salesRepId;
+              if (targetAssigneeId) {
+                await tx.salesTask.upsert({
+                  where: { milestoneId: milestone.id },
+                  update: {
+                    assignedToId: targetAssigneeId,
+                    dueDatetime: milestone.plannedDueDate ? new Date(`${milestone.plannedDueDate.slice(0, 10)}T00:00:00.000Z`) : new Date(),
+                    isCompleted: false,
+                  },
+                  create: {
+                    projectId,
+                    milestoneId: milestone.id,
+                    assignedToId: targetAssigneeId,
+                    taskType: isDrawing ? TaskType.DRAWING : TaskType.SITE_VISIT,
+                    subject: MILESTONE_STAGE_LABELS[milestone.stageCode as MilestoneStageCode] || "里程碑任務",
+                    dueDatetime: milestone.plannedDueDate ? new Date(`${milestone.plannedDueDate.slice(0, 10)}T00:00:00.000Z`) : new Date(),
+                    priority: milestone.priority || TaskPriority.MEDIUM,
+                    isCompleted: false,
+                  },
+                });
+              }
             }
           }
         }
@@ -907,7 +1139,11 @@ export const MilestoneService = {
           });
         }
 
-        if (targetMilestone) {
+        if (targetMilestone && targetMilestone.stageCode === "5-1") {
+          await tx.salesTask.deleteMany({
+            where: { milestoneId: targetMilestone.id, isCompleted: false },
+          });
+        } else if (targetMilestone) {
           const origTarget = originalById.get(targetMilestone.id);
           const targetAssigneeId = targetMilestone.assignedToId || origTarget?.assignedToId || projectRecord?.salesRepId;
           const isDrawing =
@@ -976,6 +1212,9 @@ export const MilestoneService = {
           throw new NotFoundError("找不到此里程碑");
         }
         const target = milestones[targetIndex];
+        if (target.stageCode === "5-1") {
+          throw new BadRequestError("「生產」項目無手動完成功能，將於到達預定出貨日自動轉入出貨");
+        }
 
         const targetStatus = isCompleted ? MilestoneStatus.COMPLETED : MilestoneStatus.IN_PROGRESS;
         const targetChanged = target.status !== targetStatus;
@@ -1130,14 +1369,24 @@ export const MilestoneService = {
         if (targetIndex < 0 || milestones[targetIndex].status !== "COMPLETED") {
           throw new NotFoundError("找不到已完成的里程碑");
         }
-        if (milestones.slice(targetIndex + 1).some((milestone) => milestone.status === "COMPLETED")) {
+        const target = milestones[targetIndex];
+        if (target.stageCode === "5-1") {
+          throw new BadRequestError("「生產」項目無回退功能，請直接回退至「對圖」");
+        }
+        const completedAfterTarget = milestones
+          .slice(targetIndex + 1)
+          .filter((milestone) => milestone.status === "COMPLETED" && !["X-1", "X-2"].includes(milestone.stageCode));
+        const canCrossCompletedProduction =
+          target.stageCode === "4-5" &&
+          completedAfterTarget.every((milestone) => milestone.stageCode === "5-1");
+        if (completedAfterTarget.length > 0 && !canCrossCompletedProduction) {
           throw new ConflictError("請由最後一個已完成的里程碑開始回退");
         }
-        const target = milestones[targetIndex];
         const isAutoSkipped = Boolean(
           target.notes?.includes("系統自動略過") || target.notes?.includes("已略過"),
         );
         const shouldClearNotes = isAutoSkipped && isPureSystemSkipNote(target.notes);
+        const todayStr = getTaiwanDateString();
 
         // 配套 2: 若為略過項目，前段項目一律重新展期；安裝段項目僅在已有進場日 (6-1) 時展期 6-2~6-5，6-1 自身保持原值不自動生出假進場日
         let targetNewPlannedDueDate = target.plannedDueDate;
@@ -1149,7 +1398,7 @@ export const MilestoneService = {
             Boolean(m61?.plannedDueDate);
           if (isPreInstallStageCode(target.stageCode) || canReExtendInstallSub) {
             const defaultDays = Number(defaultDaysConfig[target.stageCode]) || MILESTONE_DEFAULT_DAYS[target.stageCode] || 3;
-            targetNewPlannedDueDate = addDaysToDateStr(getTaiwanDateString(), defaultDays);
+            targetNewPlannedDueDate = addDaysToDateStr(todayStr, defaultDays);
           }
         }
 
@@ -1157,7 +1406,11 @@ export const MilestoneService = {
 
         const targetIsPreInstall = isPreInstallStageCode(target.stageCode);
         const targetIsInstall = isInstallStageCode(target.stageCode);
-        const canShiftSchedule = !["X-1", "X-2"].includes(target.stageCode) && !isClosureStageCode(target.stageCode);
+        const isRollbackToDrawingConfirm = target.stageCode === "4-5";
+        const canShiftSchedule =
+          !["X-1", "X-2"].includes(target.stageCode) &&
+          !isClosureStageCode(target.stageCode) &&
+          !isRollbackToDrawingConfirm;
         let daysToRestore = 0;
         if (canShiftSchedule && target.plannedDueDate && target.actualDueDate && !isAutoSkipped) {
           const [py, pm, pd] = target.plannedDueDate.slice(0, 10).split("-").map(Number);
@@ -1168,7 +1421,24 @@ export const MilestoneService = {
           }
         }
 
-        // 回退徹底清理：將目標之後所有未完成的常規里程碑一律重置為 PENDING，避免殘留錯位的 IN_PROGRESS / OVERDUE
+        const reestimatedProdDates = new Map<string, string>();
+        if (isRollbackToDrawingConfirm) {
+          const baseForProd =
+            targetNewPlannedDueDate && targetNewPlannedDueDate.slice(0, 10) >= todayStr
+              ? targetNewPlannedDueDate.slice(0, 10)
+              : todayStr;
+          const prodDays = Number(defaultDaysConfig["5-1"]) || MILESTONE_DEFAULT_DAYS["5-1"] || 12;
+          const shipDays = Number(defaultDaysConfig["5-2"]) || MILESTONE_DEFAULT_DAYS["5-2"] || 1;
+          const estProdDate = addDaysToDateStr(baseForProd, prodDays);
+          const estShipDate = addDaysToDateStr(estProdDate, shipDays);
+          const m51 = milestones.find((m, idx) => idx > targetIndex && m.stageCode === "5-1");
+          const m52 = milestones.find((m, idx) => idx > targetIndex && m.stageCode === "5-2");
+          if (m51) reestimatedProdDates.set(m51.id, estProdDate);
+          if (m52 && m52.status !== "COMPLETED") reestimatedProdDates.set(m52.id, estShipDate);
+        }
+
+        // 回退徹底清理：將目標之後所有未完成的常規里程碑（以及自出貨回退至對圖時跨過之 5-1 生產）一律重置為 PENDING
+        const resetFullUpdateItems: Array<{ id: string; plannedDueDate: string | null; clearNotes: boolean }> = [];
         const updatedList = milestones.map((m, idx) => {
           const updated = { ...m };
           if (idx === targetIndex) {
@@ -1183,10 +1453,35 @@ export const MilestoneService = {
             }
           } else if (
             idx > targetIndex &&
+            isRollbackToDrawingConfirm &&
+            m.stageCode === "5-1"
+          ) {
+            const clearProdNotes = isPureSystemSkipNote(m.notes);
+            updated.status = MilestoneStatus.PENDING;
+            updated.actualDueDate = null;
+            if (clearProdNotes) updated.notes = null;
+            if (reestimatedProdDates.has(m.id)) {
+              updated.plannedDueDate = reestimatedProdDates.get(m.id)!;
+            }
+            resetFullUpdateItems.push({
+              id: m.id,
+              plannedDueDate: updated.plannedDueDate ?? null,
+              clearNotes: clearProdNotes,
+            });
+          } else if (
+            idx > targetIndex &&
             m.status !== "COMPLETED" &&
             !["X-1", "X-2"].includes(m.stageCode)
           ) {
             updated.status = MilestoneStatus.PENDING;
+            if (reestimatedProdDates.has(m.id)) {
+              updated.plannedDueDate = reestimatedProdDates.get(m.id)!;
+              resetFullUpdateItems.push({
+                id: m.id,
+                plannedDueDate: updated.plannedDueDate ?? null,
+                clearNotes: false,
+              });
+            }
           }
           const inSameZone = targetIsPreInstall
             ? isPreInstallStageCode(m.stageCode)
@@ -1208,6 +1503,7 @@ export const MilestoneService = {
         const { milestones: evaluatedMilestones, isDelayed } = ScheduleEngine.evaluateMilestones(updatedList);
         const evaluatedTarget = evaluatedMilestones[targetIndex];
 
+        const resetFullIds = new Set(resetFullUpdateItems.map((item) => item.id));
         const resetPendingMilestoneIds: string[] = [];
         const subsequentCleanupTaskMilestoneIds: string[] = [];
         const shiftMilestoneIds: string[] = [];
@@ -1221,7 +1517,7 @@ export const MilestoneService = {
             ? isPreInstallStageCode(m.stageCode)
             : targetIsInstall && isInstallStageCode(m.stageCode) && m.stageCode !== "6-1";
 
-          if (m.status !== orig.status && m.status === MilestoneStatus.PENDING) {
+          if (!resetFullIds.has(m.id) && m.status !== orig.status && m.status === MilestoneStatus.PENDING) {
             resetPendingMilestoneIds.push(m.id);
           }
           if (isSubseqRegularIncomplete) {
@@ -1286,6 +1582,17 @@ export const MilestoneService = {
         });
 
         // 4. 批次將所有受影響的後續未完成里程碑重置為 PENDING，並徹底清理後續殘留待辦任務
+        for (const resetItem of resetFullUpdateItems) {
+          await tx.projectMilestone.update({
+            where: { id: resetItem.id },
+            data: {
+              status: MilestoneStatus.PENDING,
+              actualDueDate: null,
+              plannedDueDate: resetItem.plannedDueDate ? new Date(`${resetItem.plannedDueDate}T00:00:00.000Z`) : null,
+              ...(resetItem.clearNotes ? { notes: null } : {}),
+            },
+          });
+        }
         if (resetPendingMilestoneIds.length > 0) {
           await tx.projectMilestone.updateMany({
             where: { id: { in: resetPendingMilestoneIds } },
@@ -1296,6 +1603,17 @@ export const MilestoneService = {
           await tx.salesTask.deleteMany({
             where: { milestoneId: { in: subsequentCleanupTaskMilestoneIds }, isCompleted: false },
           });
+        }
+        if (isRollbackToDrawingConfirm && resetFullUpdateItems.length > 0) {
+          // 若跨過已自動完成的 5-1 回退至對圖，一併清除 5-1 上可能存在的已完成系統待辦
+          const prodResetIds = milestones
+            .filter((m, idx) => idx > targetIndex && m.stageCode === "5-1")
+            .map((m) => m.id);
+          if (prodResetIds.length > 0) {
+            await tx.salesTask.deleteMany({
+              where: { milestoneId: { in: prodResetIds } },
+            });
+          }
         }
 
         // 5. 若有提前天數需還原，使用單一高效 SQL 批次平移所有後續里程碑與任務日期，避免數十次循序網路往返延遲
@@ -1552,11 +1870,13 @@ export const MilestoneService = {
         });
         firstIncomplete.status = MilestoneStatus.IN_PROGRESS;
 
-        // 連動復原該里程碑的待辦任務，使其重新出現在案場筆記
-        await tx.salesTask.updateMany({
-          where: { milestoneId: firstIncomplete.id, resultNotes: "流標" },
-          data: { isCompleted: false, completedAt: null, resultNotes: null },
-        });
+        // 連動復原該里程碑的待辦任務，使其重新出現在案場筆記（5-1 生產除外）
+        if (firstIncomplete.stageCode !== "5-1") {
+          await tx.salesTask.updateMany({
+            where: { milestoneId: firstIncomplete.id, resultNotes: "流標" },
+            data: { isCompleted: false, completedAt: null, resultNotes: null },
+          });
+        }
       }
 
       // 4. 計算還原後的案場階段
@@ -1759,10 +2079,16 @@ export const MilestoneService = {
       });
 
       if (data.actualDueDate) {
-        await tx.projectMilestone.update({
+        const parentMs = await tx.projectMilestone.findUnique({
           where: { id: milestoneId },
-          data: { actualDueDate: new Date(data.actualDueDate) },
+          select: { stageCode: true },
         });
+        if (parentMs?.stageCode !== "5-1") {
+          await tx.projectMilestone.update({
+            where: { id: milestoneId },
+            data: { actualDueDate: new Date(data.actualDueDate) },
+          });
+        }
       }
 
       return record;
@@ -1820,12 +2146,16 @@ export const MilestoneService = {
           ])
         );
 
-        // 防撞車與狀態機不變量檢查：已完成/進行中/已逾期、額外階段與「6-1 進場安裝」不可變動順位，且待開始項目不可跨階段移動
+        // 防撞車與狀態機不變量檢查：已完成/進行中/已逾期、額外階段、「4-5 對圖 ➔ 5-1 生產 ➔ 5-2 出貨」與「6-1 進場安裝」不可變動順位，且待開始項目不可跨階段移動
+        const FIXED_PROD_CHAIN_CODES = new Set(["4-5", "5-1", "5-2"]);
         for (let idx = 0; idx < existing.length; idx++) {
           const slotExisting = existing[idx];
           const targetId = fullOrderedIds[idx];
           if (slotExisting.stageCode === "6-1" && targetId !== slotExisting.id) {
             throw new ConflictError("「6-1 進場安裝」固定為安裝階段第一順位，不可調整至其他項目之後");
+          }
+          if (FIXED_PROD_CHAIN_CODES.has(slotExisting.stageCode) && targetId !== slotExisting.id) {
+            throw new ConflictError("「對圖 ➔ 生產 ➔ 出貨」為固定銜接工序，不可調整先後順序");
           }
           if (
             (slotExisting.status !== MilestoneStatus.PENDING || ["X-1", "X-2"].includes(slotExisting.stageCode)) &&
@@ -1838,6 +2168,9 @@ export const MilestoneService = {
             const slotPhase = STAGE_CODE_TO_PHASE[slotExisting.stageCode as MilestoneStageCode] || slotExisting.phase;
             if (movedItem?.stageCode === "6-1") {
               throw new ConflictError("「6-1 進場安裝」固定為安裝階段第一順位，不可調整順序");
+            }
+            if (movedItem && FIXED_PROD_CHAIN_CODES.has(movedItem.stageCode)) {
+              throw new ConflictError("「對圖 ➔ 生產 ➔ 出貨」為固定銜接工序，不可調整先後順序");
             }
             if (movedItem && (movedItem.status !== MilestoneStatus.PENDING || ["X-1", "X-2"].includes(movedItem.stageCode))) {
               throw new ConflictError("已完成與進行中項目不可調整順序，僅可調整待開始項目的先後順序");

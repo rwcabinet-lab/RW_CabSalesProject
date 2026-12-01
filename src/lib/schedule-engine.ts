@@ -434,6 +434,171 @@ export const ScheduleEngine = {
   },
 
   /**
+   * 依 5-1 預定出貨日期同步更新 5-1 並對 5-2 出貨執行預定完成日防倒掛保護：
+   * - 若 5-2 原本無預定日、早於新預定出貨日、或仍維持「舊 5-1 + 出貨預設天數」之初期估算值，則自動順推為「新預定出貨日 + 出貨預設天數」
+   * - 若人員已手動將 5-2 排定於更晚之多天出貨日期，則保留人員設定不覆寫
+   */
+  applyShippingDateToMilestones(
+    milestones: ProjectMilestoneItem[],
+    shippingDate: string,
+    defaultDays: Record<string, number> = MILESTONE_DEFAULT_DAYS,
+  ): ProjectMilestoneItem[] {
+    const sorted = [...milestones].sort((a, b) => a.stageOrder - b.stageOrder);
+    const prodIndex = sorted.findIndex((m) => m.stageCode === "5-1");
+    if (prodIndex === -1) return sorted;
+
+    const normalizedDate = shippingDate.slice(0, 10);
+    const prodItem = sorted[prodIndex];
+    const oldProdDate = prodItem.plannedDueDate ? prodItem.plannedDueDate.slice(0, 10) : null;
+
+    const shipIndex = sorted.findIndex((m) => m.stageCode === "5-2");
+    const shipDefaultDays = Number(defaultDays["5-2"]) || MILESTONE_DEFAULT_DAYS["5-2"] || 1;
+    const defaultNextShipDate = addDaysToDateStr(normalizedDate, shipDefaultDays);
+
+    return sorted.map((m, idx) => {
+      if (idx === prodIndex && m.status !== "COMPLETED") {
+        return { ...m, plannedDueDate: normalizedDate };
+      }
+      if (idx === shipIndex && m.status !== "COMPLETED") {
+        const oldShipDate = m.plannedDueDate ? m.plannedDueDate.slice(0, 10) : null;
+        const wasDefaultEstimate = Boolean(
+          oldProdDate && oldShipDate === addDaysToDateStr(oldProdDate, shipDefaultDays),
+        );
+        if (!oldShipDate || oldShipDate < normalizedDate || wasDefaultEstimate) {
+          return { ...m, plannedDueDate: defaultNextShipDate };
+        }
+      }
+      return m;
+    });
+  },
+
+  /**
+   * 檢核並執行 5-1【生產】到達「預定出貨」台灣時間凌晨 00:00（plannedDueDate <= 今日）自動轉入 5-2【出貨】
+   */
+  applyDueProductionTransition(
+    milestones: ProjectMilestoneItem[],
+    options?: {
+      currentDate?: Date;
+      defaultDays?: Record<string, number>;
+      isProjectLost?: boolean;
+    },
+  ): {
+    milestones: ProjectMilestoneItem[];
+    transitioned: boolean;
+    completedProductionId: string | null;
+    activatedNextId: string | null;
+    shippingDueDate: string | null;
+    newCurrentStage: string | null;
+    isProjectDelayed: boolean;
+  } {
+    const currentDate = options?.currentDate ?? new Date();
+    const defaultDays = options?.defaultDays ?? MILESTONE_DEFAULT_DAYS;
+    const lost =
+      Boolean(options?.isProjectLost) ||
+      milestones.some((m) => m.stageCode === "X-2" && m.status === "COMPLETED");
+
+    const sorted = [...milestones].sort((a, b) => a.stageOrder - b.stageOrder);
+    if (lost) {
+      const evaluated = this.evaluateMilestones(sorted, currentDate, true);
+      return {
+        milestones: evaluated.milestones,
+        transitioned: false,
+        completedProductionId: null,
+        activatedNextId: null,
+        shippingDueDate: null,
+        newCurrentStage: null,
+        isProjectDelayed: evaluated.isDelayed,
+      };
+    }
+
+    const prodIndex = sorted.findIndex((m) => m.stageCode === "5-1");
+    if (prodIndex === -1) {
+      const evaluated = this.evaluateMilestones(sorted, currentDate, false);
+      return {
+        milestones: evaluated.milestones,
+        transitioned: false,
+        completedProductionId: null,
+        activatedNextId: null,
+        shippingDueDate: null,
+        newCurrentStage: null,
+        isProjectDelayed: evaluated.isDelayed,
+      };
+    }
+
+    const prodItem = sorted[prodIndex];
+    const isProdActive = prodItem.status === "IN_PROGRESS" || prodItem.status === "OVERDUE";
+    const allPrecedingCompleted = sorted
+      .slice(0, prodIndex)
+      .every((m) => m.status === "COMPLETED" || ["X-1", "X-2"].includes(m.stageCode));
+    const dueStr = prodItem.plannedDueDate ? prodItem.plannedDueDate.slice(0, 10) : null;
+    const todayStr = getTaiwanDateString(currentDate);
+
+    if (!isProdActive || !allPrecedingCompleted || !dueStr || dueStr > todayStr) {
+      const evaluated = this.evaluateMilestones(sorted, currentDate, false);
+      return {
+        milestones: evaluated.milestones,
+        transitioned: false,
+        completedProductionId: null,
+        activatedNextId: null,
+        shippingDueDate: null,
+        newCurrentStage: null,
+        isProjectDelayed: evaluated.isDelayed,
+      };
+    }
+
+    const nextList = [...sorted];
+    nextList[prodIndex] = {
+      ...prodItem,
+      status: "COMPLETED",
+      actualDueDate: dueStr,
+    };
+
+    let activatedNextId: string | null = null;
+    let newCurrentStage = STAGE_CODE_TO_PROJECT_STAGE["5-1"] || "PROD_SHIP";
+    const nextIndex = prodIndex + 1;
+    if (nextIndex < nextList.length) {
+      const nextItem = nextList[nextIndex];
+      let nextPlanned = nextItem.plannedDueDate;
+      if (nextItem.stageCode === "5-2") {
+        const shipDefaultDays = Number(defaultDays["5-2"]) || MILESTONE_DEFAULT_DAYS["5-2"] || 1;
+        const rawShipDue = nextPlanned ? nextPlanned.slice(0, 10) : null;
+        if (!rawShipDue || rawShipDue < dueStr) {
+          nextPlanned = addDaysToDateStr(dueStr, shipDefaultDays);
+        }
+      }
+      if (nextItem.status !== "COMPLETED") {
+        nextList[nextIndex] = {
+          ...nextItem,
+          status: "IN_PROGRESS",
+          plannedDueDate: nextPlanned,
+        };
+        activatedNextId = nextItem.id;
+        newCurrentStage = STAGE_CODE_TO_PROJECT_STAGE[nextItem.stageCode] || newCurrentStage;
+      } else {
+        const firstIncomplete = nextList.find(
+          (m) => m.status !== "COMPLETED" && !["X-1", "X-2"].includes(m.stageCode),
+        );
+        newCurrentStage = firstIncomplete
+          ? STAGE_CODE_TO_PROJECT_STAGE[firstIncomplete.stageCode] || "DONE"
+          : "DONE";
+      }
+    } else {
+      newCurrentStage = "DONE";
+    }
+
+    const evaluated = this.evaluateMilestones(nextList, currentDate, false);
+    return {
+      milestones: evaluated.milestones,
+      transitioned: true,
+      completedProductionId: prodItem.id,
+      activatedNextId,
+      shippingDueDate: dueStr,
+      newCurrentStage,
+      isProjectDelayed: evaluated.isDelayed,
+    };
+  },
+
+  /**
    * 快速推進里程碑：完成（或略過）目標並自動啟動下一進度
    */
   advanceMilestone(
@@ -444,6 +609,7 @@ export const ScheduleEngine = {
       attachments?: string;
       completedDate?: string;
       installationDate?: string;
+      shippingDate?: string;
       skip?: boolean;
       defaultDays?: Record<string, number>;
       currentDate?: Date;
@@ -465,12 +631,16 @@ export const ScheduleEngine = {
     }
 
     const targetMilestone = sorted[targetIndex];
+    if (targetMilestone.stageCode === "5-1") {
+      throw new BadRequestError("「生產」項目無手動完成功能，將於到達預定出貨日自動轉入出貨");
+    }
     const isSkip = Boolean(options?.skip);
     if (isSkip && !isJumpableStageCode(targetMilestone.stageCode)) {
       throw new BadRequestError("立帳/結案與額外階段不可略過");
     }
 
     const isDispatch = targetMilestone.stageCode === "4-3" || targetMilestone.stageCode === "5-3";
+    const isDrawingConfirm = targetMilestone.stageCode === "4-5";
     const todayStr = getTaiwanDateString(options?.currentDate ?? new Date());
     const nowDate = (options?.completedDate || todayStr).slice(0, 10);
     const defaultDays = options?.defaultDays ?? MILESTONE_DEFAULT_DAYS;
@@ -482,6 +652,16 @@ export const ScheduleEngine = {
       }
       if (!installationDate) {
         throw new BadRequestError("請設定進場日期");
+      }
+    }
+
+    let shippingDate = options?.shippingDate?.trim().slice(0, 10);
+    if (isDrawingConfirm) {
+      if (!shippingDate && !isSkip && options?.completedDate && options.completedDate.trim()) {
+        shippingDate = options.completedDate.trim().slice(0, 10);
+      }
+      if (!shippingDate) {
+        throw new BadRequestError("請設定預定出貨日期");
       }
     }
 
@@ -500,7 +680,9 @@ export const ScheduleEngine = {
         ? null
         : isDispatch
           ? (options?.completedDate && options.completedDate !== installationDate ? options.completedDate.slice(0, 10) : todayStr)
-          : nowDate,
+          : isDrawingConfirm
+            ? (options?.completedDate && options.completedDate !== shippingDate ? options.completedDate.slice(0, 10) : todayStr)
+            : nowDate,
       notes: isSkip ? skipNote : (options?.notes || sorted[targetIndex].notes),
       attachments: options?.attachments || sorted[targetIndex].attachments,
     };
@@ -508,6 +690,11 @@ export const ScheduleEngine = {
     // 2. 若為正常完成派工項目，同步設定「進場安裝」(6-1) 並推算 6-2 ~ 6-5
     if (isDispatch && !isSkip && installationDate) {
       sorted = this.applyInstallDateToMilestones(sorted, installationDate, defaultDays);
+    }
+
+    // 2b. 若為推進對圖 (4-5)，強制同步設定 5-1「預定出貨」並對 5-2 執行防倒掛保護
+    if (isDrawingConfirm && shippingDate) {
+      sorted = this.applyShippingDateToMilestones(sorted, shippingDate, defaultDays);
     }
 
     let newCurrentStage = STAGE_CODE_TO_PROJECT_STAGE[sorted[targetIndex].stageCode] || "CONTACT";
@@ -521,8 +708,8 @@ export const ScheduleEngine = {
       newCurrentStage = "DONE";
     }
 
-    // 4. 若為單項略過，將同分區後續未完成進度以今日為基準重新順延接上（不觸碰 6-1 與立帳階段）
-    if (isSkip && nextIndex < sorted.length) {
+    // 4. 若為單項略過（對圖除外，對圖已由強制預定出貨日排定 5-1/5-2），將同分區後續未完成進度以今日為基準重新順延接上（不觸碰 6-1 與立帳階段）
+    if (isSkip && !isDrawingConfirm && nextIndex < sorted.length) {
       const skippedIsPreInstall = isPreInstallStageCode(targetMilestone.stageCode);
       const skippedIsInstallSub = isInstallStageCode(targetMilestone.stageCode) && targetMilestone.stageCode !== "6-1";
       const m61 = sorted.find((m) => m.stageCode === "6-1");
@@ -541,6 +728,19 @@ export const ScheduleEngine = {
           sorted[i] = { ...m, plannedDueDate: cursor };
         }
       }
+    }
+
+    // 5. 若剛啟動的 5-1 生產其「預定出貨」已達今日或過去日期，立即自動完成生產並轉入出貨
+    const autoProd = this.applyDueProductionTransition(sorted, {
+      currentDate: options?.currentDate,
+      defaultDays,
+    });
+    if (autoProd.transitioned && autoProd.newCurrentStage) {
+      return {
+        updatedMilestones: autoProd.milestones,
+        newCurrentStage: autoProd.newCurrentStage,
+        isProjectDelayed: autoProd.isProjectDelayed,
+      };
     }
 
     const { milestones: evaluatedMilestones, isDelayed } = this.evaluateMilestones(sorted, options?.currentDate);

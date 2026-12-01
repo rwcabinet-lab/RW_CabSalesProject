@@ -143,6 +143,9 @@ async function createInitialSalesTask(
   finalStartCode: MilestoneStageCode,
   assignedSalesRepId: string,
 ) {
+  // 5-1 生產為自動計時階段，不派發手動待辦任務
+  if (finalStartCode === "5-1") return;
+
   const activeMilestone = await tx.projectMilestone.findFirst({
     where: { projectId, stageCode: finalStartCode },
   });
@@ -374,33 +377,50 @@ export const ProjectService = {
           : null,
       };
     });
-    const evaluated = ScheduleEngine.evaluateMilestones(rawMilestones);
-    const correctIsDelayed = p.currentStage === "LOST" ? false : evaluated.isDelayed;
+    const isSpecialStage = p.currentStage === "LOST" || p.currentStage === "WRAP_UP";
+    const settled = isSpecialStage
+      ? null
+      : await MilestoneService.settleSingleProjectDueProduction(
+          id,
+          rawMilestones,
+          new Date(),
+          p.salesRepId,
+        );
 
-    if (p.isDelayed !== correctIsDelayed) {
-      prisma.project
-        .update({
-          where: { id },
-          data: { isDelayed: correctIsDelayed },
-        })
-        .catch((err) => console.error("Failed to auto-sync project isDelayed:", err));
-    }
-    const statusChanged = evaluated.milestones.filter((m) => {
-      const orig = rawMilestones.find((r) => r.id === m.id);
-      return orig && orig.status !== m.status;
-    });
-    if (statusChanged.length > 0) {
-      Promise.all(
-        statusChanged.map((m) =>
-          prisma.projectMilestone.update({
-            where: { id: m.id },
-            data: { status: m.status },
+    const evaluated = settled
+      ? { milestones: settled.milestones, isDelayed: settled.isDelayed }
+      : ScheduleEngine.evaluateMilestones(rawMilestones, new Date(), p.currentStage === "LOST");
+    const effectiveCurrentStage = settled?.transitioned && settled.newCurrentStage
+      ? (settled.newCurrentStage as ProjectStage)
+      : p.currentStage;
+    const correctIsDelayed = effectiveCurrentStage === "LOST" ? false : evaluated.isDelayed;
+
+    if (!settled?.transitioned) {
+      if (p.isDelayed !== correctIsDelayed) {
+        prisma.project
+          .update({
+            where: { id },
+            data: { isDelayed: correctIsDelayed },
           })
-        )
-      ).catch((err) => console.error("Failed to auto-sync milestone status:", err));
+          .catch((err) => console.error("Failed to auto-sync project isDelayed:", err));
+      }
+      const statusChanged = evaluated.milestones.filter((m) => {
+        const orig = rawMilestones.find((r) => r.id === m.id);
+        return orig && orig.status !== m.status;
+      });
+      if (statusChanged.length > 0) {
+        Promise.all(
+          statusChanged.map((m) =>
+            prisma.projectMilestone.update({
+              where: { id: m.id },
+              data: { status: m.status },
+            })
+          )
+        ).catch((err) => console.error("Failed to auto-sync milestone status:", err));
+      }
     }
 
-    const billingInfo = resolveBillingInfoFromMilestones(rawMilestones);
+    const billingInfo = resolveBillingInfoFromMilestones(evaluated.milestones);
     const project: ProjectDetail = {
       id: p.id,
       projectName: p.projectName,
@@ -416,7 +436,7 @@ export const ProjectService = {
       customerSalesRepName: p.customer.salesRep.name,
       salesAssistantId: p.salesAssistantId || undefined,
       salesAssistantName: p.salesAssistant?.name,
-      currentStage: p.currentStage,
+      currentStage: effectiveCurrentStage,
       isDelayed: correctIsDelayed,
       expectedDate: dateValue(p.expectedDate),
       billingDate: billingInfo.billingDate ?? undefined,
@@ -982,7 +1002,7 @@ export const ProjectService = {
   async evaluateAllSchedules(currentDate: Date = new Date()) {
     const [projects, milestonesByProject] = await Promise.all([
       ProjectService.getProjects(),
-      MilestoneService.getMilestonesByProjectIds(),
+      MilestoneService.getMilestonesByProjectIds(undefined, currentDate),
     ]);
 
     const updates: Prisma.PrismaPromise<unknown>[] = [];

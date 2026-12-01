@@ -63,6 +63,9 @@ export async function POST(
     }
     const stageCode = await DataService.getMilestoneStageCode(params.id, milestoneId);
     if (!stageCode) return NextResponse.json({ error: "找不到此里程碑" }, { status: 404 });
+    if (stageCode === "5-1" && actualDueDate !== undefined && actualDueDate !== "") {
+      return NextResponse.json({ error: "「生產」項目歷次紀錄不支援手動填寫實際完成日" }, { status: 400 });
+    }
     if (amount !== undefined && amount !== "" && !QUOTE_STAGE_CODES.has(stageCode)) {
       return NextResponse.json({ error: "只有報價相關進度可填寫報價金額" }, { status: 400 });
     }

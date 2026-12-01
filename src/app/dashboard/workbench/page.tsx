@@ -768,7 +768,7 @@ export default function SalesWorkbenchPage() {
                             return (
                               <td key={col.key} className="p-3 text-center align-middle whitespace-nowrap">
                                 <div className="flex items-center justify-center gap-1.5">
-                                  {!hasPhases && p.activeMilestone && !p.isClosed && p.currentStage !== "LOST" && (
+                                  {!hasPhases && p.activeMilestone && p.activeMilestone.stageCode !== "5-1" && !p.isClosed && p.currentStage !== "LOST" && (
                                     <button
                                       type="button"
                                       onClick={() => setProjectToAdvance(p)}
@@ -965,7 +965,7 @@ export default function SalesWorkbenchPage() {
                                   return (
                                     <td key={col.key} className="p-3 text-center align-middle whitespace-nowrap">
                                       <div className="flex items-center justify-center gap-1.5">
-                                        {phase.activeMilestone && !phase.isClosed && phase.currentStage !== "LOST" && (
+                                        {phase.activeMilestone && phase.activeMilestone.stageCode !== "5-1" && !phase.isClosed && phase.currentStage !== "LOST" && (
                                           <button
                                             type="button"
                                             onClick={() => setProjectToAdvance(phase)}

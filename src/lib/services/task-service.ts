@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { TaskPriority, TaskType } from "@prisma/client";
 import { BadRequestError, ConflictError } from "../errors";
+import { getTaiwanDateString } from "../schedule-engine";
 import type {
   ProjectDetail,
   ProjectMilestoneItem,
@@ -44,6 +45,7 @@ export const TaskService = {
       assignedById: task.assignedById,
       assignedByName: task.assignedBy?.name || null,
       milestoneId: task.milestoneId,
+      milestoneStageCode: task.milestone?.stageCode || null,
       taskType: task.taskType,
       subject: task.subject,
       dueDatetime: task.dueDatetime.toISOString(),
@@ -92,8 +94,13 @@ export const TaskService = {
 
     return tasks
       .filter((t) => {
-        // 排除關聯於尚未進行（PENDING）之里程碑的未完成待辦（確保未來排程不污染待辦清單，杜絕無效待辦與409衝突）
-        if (t.milestoneId && t.milestone && t.milestone.status === "PENDING" && !t.isCompleted) {
+        // 排除關聯於尚未進行（PENDING）或自動計時（5-1 生產）之里程碑的未完成待辦（杜絕無效待辦與409衝突）
+        if (
+          t.milestoneId &&
+          t.milestone &&
+          (t.milestone.status === "PENDING" || t.milestone.stageCode === "5-1") &&
+          !t.isCompleted
+        ) {
           return false;
         }
         return true;
@@ -113,6 +120,7 @@ export const TaskService = {
         assignedById: t.assignedById,
         assignedByName: t.assignedBy?.name || null,
         milestoneId: t.milestoneId,
+        milestoneStageCode: t.milestone?.stageCode || null,
         taskType: t.taskType,
         subject: t.subject,
         dueDatetime: t.dueDatetime.toISOString(),
@@ -242,16 +250,28 @@ export const TaskService = {
         if (combined?.project.currentStage === "WRAP_UP" || combined?.project.currentStage === "LOST") {
           throw new ConflictError("案件已進入額外階段，無法完成一般里程碑");
         }
+        const targetMs = combined?.milestones.find((m) => m.id === taskBeforeUpdate.milestoneId);
+        if (targetMs?.stageCode === "5-1") {
+          throw new BadRequestError("「生產」項目無手動完成功能，將於到達預定出貨日自動轉入出貨");
+        }
         const isDispatchTask =
-          combined?.milestones.find((m) => m.id === taskBeforeUpdate.milestoneId)?.stageCode === "4-3" ||
-          combined?.milestones.find((m) => m.id === taskBeforeUpdate.milestoneId)?.stageCode === "5-3";
+          targetMs?.stageCode === "4-3" ||
+          targetMs?.stageCode === "5-3";
+        const isDrawingConfirmTask = targetMs?.stageCode === "4-5";
+        if (isDispatchTask && !completedAt?.trim()) {
+          throw new BadRequestError("請設定進場日期");
+        }
+        if (isDrawingConfirmTask && !completedAt?.trim()) {
+          throw new BadRequestError("請設定預定出貨日期");
+        }
         await MilestoneService.advanceMilestone(
           taskBeforeUpdate.projectId,
           taskBeforeUpdate.milestoneId,
           {
             notes: resultNotes,
-            completedDate: completedAt,
+            completedDate: isDispatchTask || isDrawingConfirmTask ? getTaiwanDateString() : completedAt,
             installationDate: isDispatchTask ? completedAt : undefined,
+            shippingDate: isDrawingConfirmTask ? completedAt : undefined,
           },
           combined?.milestones,
         );

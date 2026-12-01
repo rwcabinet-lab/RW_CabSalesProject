@@ -419,7 +419,7 @@ export function GanttChart({ projects, tasks }: GanttProps) {
             <span
               className={`absolute top-1/2 z-20 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-white ${color}`}
               style={{ left: `${positionOf(row.dateKey)}%` }}
-              title={`${row.stageCode === "6-1" ? "進場日期" : "預定完成"}：${row.dateKey}${
+              title={`${row.stageCode === "6-1" ? "進場日期" : row.stageCode === "5-1" ? "預定出貨" : "預定完成"}：${row.dateKey}${
                 row.status ? `｜${row.status}` : ""
               }`}
             />

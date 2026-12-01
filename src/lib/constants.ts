@@ -102,7 +102,26 @@ export const MILESTONE_STAGE_LABELS: Record<MilestoneStageCode, string> = {
 /** 各子進度的介面作業提示說明 */
 export const MILESTONE_STAGE_HINTS: Partial<Record<string, string>> = {
   "4-3": "請指定進場安裝日期",
+  "4-5": "請指定預定出貨日期",
 };
+
+/** 固定工序不可拖曳對調的子進度集合（對圖 ➔ 生產 ➔ 出貨、進場安裝第一順位） */
+export const LOCKED_ORDER_STAGE_CODES = new Set<string>(["4-5", "5-1", "5-2", "6-1"]);
+
+/** 判斷里程碑是否屬於自動計時轉入進度（無手動完成與回退按鈕、不派發手動待辦） */
+export function isAutoTransitionStageCode(stageCode: string): boolean {
+  return stageCode === "5-1";
+}
+
+/** 取得里程碑預定日期欄位顯示標籤（6-1 進場日期、5-1 預定出貨、其餘預定完成） */
+export function getMilestonePlannedDateLabel(
+  stageCode: string,
+  variant: "short" | "input" = "short",
+): string {
+  if (stageCode === "6-1") return "進場日期";
+  if (stageCode === "5-1") return "預定出貨";
+  return variant === "input" ? "預定完成日" : "預定完成";
+}
 
 /** 需要審核的子進度清單 (繪圖/報價/合約/施工圖) */
 export const AUDIT_STAGE_CODES = new Set<string>([

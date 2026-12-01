@@ -133,6 +133,7 @@ export async function PUT(
       reason,
       actualDueDate,
       installationDate,
+      shippingDate,
       auditSubmittedAt,
       isCompleted,
       skip,
@@ -384,6 +385,9 @@ export async function PUT(
       if (!canRollback) {
         return NextResponse.json({ error: "僅主管或主責業務可回退已完成的進度" }, { status: 403 });
       }
+      if (targetMilestone?.stageCode === "5-1") {
+        return NextResponse.json({ error: "「生產」項目無回退功能，請直接回退至「對圖」" }, { status: 400 });
+      }
       const milestones = await DataService.rollbackMilestone(projectId, milestoneId, initialMilestones);
       const { isDelayed } = ScheduleEngine.evaluateMilestones(milestones);
       const updatedStage = targetMilestone
@@ -403,6 +407,9 @@ export async function PUT(
     if (action === "toggleCompletion") {
       if (typeof isCompleted !== "boolean") {
         return NextResponse.json({ error: "缺少完成狀態" }, { status: 400 });
+      }
+      if (targetMilestone?.stageCode === "5-1") {
+        return NextResponse.json({ error: "「生產」項目無手動完成功能，將於到達預定出貨日自動轉入出貨" }, { status: 400 });
       }
       if (notes !== undefined && typeof notes !== "string") {
         return NextResponse.json({ error: "完成備註格式無效" }, { status: 400 });
@@ -517,6 +524,13 @@ export async function PUT(
       ) {
         return NextResponse.json({ error: "里程碑欄位格式無效" }, { status: 400 });
       }
+      if (
+        targetMilestone?.stageCode === "5-1" &&
+        (targetMilestone.status === "IN_PROGRESS" || targetMilestone.status === "OVERDUE") &&
+        updates.plannedDueDate === null
+      ) {
+        return NextResponse.json({ error: "生產進行中不可清空預定出貨日期" }, { status: 400 });
+      }
       if (updates.auditSubmittedAt !== undefined) {
         if (!AUDIT_STAGE_CODES.has(targetMilestone?.stageCode || "")) {
           return NextResponse.json({ error: "僅需審核項目可設定實際提交審核時間" }, { status: 400 });
@@ -541,6 +555,12 @@ export async function PUT(
     }
 
     if (action === "advance") {
+      if (targetMilestone?.stageCode === "5-1") {
+        return NextResponse.json(
+          { error: "「生產」項目無手動完成功能，將於到達預定出貨日自動轉入出貨" },
+          { status: 400 },
+        );
+      }
       if (skip !== undefined && typeof skip !== "boolean") {
         return NextResponse.json({ error: "略過標記格式無效" }, { status: 400 });
       }
@@ -565,6 +585,28 @@ export async function PUT(
       const isDispatch =
         targetMilestone?.stageCode === "4-3" ||
         targetMilestone?.stageCode === "5-3";
+      const isDrawingConfirm = targetMilestone?.stageCode === "4-5";
+
+      let effShippingDate: string | undefined;
+      if (isDrawingConfirm) {
+        if (shippingDate !== undefined && typeof shippingDate !== "string") {
+          return NextResponse.json({ error: "預定出貨日期格式無效" }, { status: 400 });
+        }
+        const candidateShip = (
+          typeof shippingDate === "string"
+            ? shippingDate
+            : !isSkip && typeof actualDueDate === "string"
+              ? actualDueDate
+              : ""
+        ).trim();
+        if (!candidateShip) {
+          return NextResponse.json({ error: "請設定預定出貨日期" }, { status: 400 });
+        }
+        if (!isValidDateOnly(candidateShip)) {
+          return NextResponse.json({ error: "預定出貨日期格式無效" }, { status: 400 });
+        }
+        effShippingDate = candidateShip;
+      }
 
       if (!isSkip) {
         if (isDispatch) {
@@ -575,7 +617,9 @@ export async function PUT(
           if (!isValidDateOnly(effInstallationDate)) {
             return NextResponse.json({ error: "進場日期格式無效" }, { status: 400 });
           }
-        } else if (actualDueDate !== undefined && !isValidDateOnly(actualDueDate)) {
+        } else if (!isDrawingConfirm && actualDueDate !== undefined && !isValidDateOnly(actualDueDate)) {
+          return NextResponse.json({ error: "實際完成日格式無效" }, { status: 400 });
+        } else if (isDrawingConfirm && actualDueDate !== undefined && actualDueDate !== effShippingDate && !isValidDateOnly(actualDueDate)) {
           return NextResponse.json({ error: "實際完成日格式無效" }, { status: 400 });
         }
       }
@@ -626,8 +670,11 @@ export async function PUT(
             ? undefined
             : isDispatch
               ? (actualDueDate && actualDueDate !== effInstallationDate ? actualDueDate : getTaiwanDateString())
-              : actualDueDate,
+              : isDrawingConfirm
+                ? (actualDueDate && actualDueDate !== effShippingDate ? actualDueDate : getTaiwanDateString())
+                : actualDueDate,
           installationDate: effInstallationDate,
+          shippingDate: effShippingDate,
           skip: isSkip,
         },
         initialMilestones,
@@ -666,7 +713,7 @@ export async function PUT(
       return NextResponse.json({ error: "您無權使用後續日期同步平移功能" }, { status: 403 });
     }
 
-    const { milestone: updated, allMilestones } = await DataService.updateMilestone(
+    const { milestone: updated, allMilestones, newStage, isDelayed: updatedIsDelayed } = await DataService.updateMilestone(
       projectId,
       milestoneId,
       updates || {},
@@ -677,8 +724,12 @@ export async function PUT(
       },
       Boolean(cascadeShift),
     );
-    const { milestones: evaluatedMilestones, isDelayed } = ScheduleEngine.evaluateMilestones(allMilestones);
-    const updatedProject = withProjectBillingInfo({ ...project, isDelayed }, evaluatedMilestones);
+    const { milestones: evaluatedMilestones, isDelayed: evalDelayed } = ScheduleEngine.evaluateMilestones(allMilestones);
+    const finalIsDelayed = typeof updatedIsDelayed === "boolean" ? updatedIsDelayed : evalDelayed;
+    const updatedProject = withProjectBillingInfo(
+      { ...project, ...(newStage ? { currentStage: newStage } : {}), isDelayed: finalIsDelayed },
+      evaluatedMilestones,
+    );
 
     const didDateChange = Boolean(
       updates?.plannedDueDate &&
@@ -690,9 +741,11 @@ export async function PUT(
       milestone: updated,
       project: updatedProject,
       milestones: attachTrafficLights(evaluatedMilestones),
-      message: cascadeShift && didDateChange
-        ? "已儲存進度設定，並同步平移後續未完成進度之預定完成日"
-        : undefined,
+      message: newStage
+        ? "已更新預定出貨日期，並因已達預定出貨日自動轉入「出貨」"
+        : cascadeShift && didDateChange
+          ? "已儲存進度設定，並同步平移後續未完成進度之預定完成日"
+          : undefined,
     });
   } catch (error) {
     return handleApiError(error, "更新里程碑失敗");

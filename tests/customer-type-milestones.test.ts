@@ -207,14 +207,20 @@ describe("Customer Type Milestone Auto-Skip Logic (特定客戶類型起始進�
     }));
 
     const targetM = mockList.find((m) => m.stageCode === "4-5")!;
-    // 推進 4-5
-    const advanceResult = ScheduleEngine.advanceMilestone(mockList, targetM.id);
+    // 推進 4-5 未提供預定出貨日時應拋出 BadRequestError
+    expect(() => ScheduleEngine.advanceMilestone(mockList, targetM.id)).toThrow();
 
-    // 4-5 應完成，5-1 應自動啟動成為 IN_PROGRESS
+    // 推進 4-5 並指定預定出貨日
+    const advanceResult = ScheduleEngine.advanceMilestone(mockList, targetM.id, {
+      shippingDate: "2099-12-20",
+    });
+
+    // 4-5 應完成，5-1 應自動啟動成為 IN_PROGRESS 且寫入預定出貨日
     const updated45 = advanceResult.updatedMilestones.find((m) => m.stageCode === "4-5");
     const updated51 = advanceResult.updatedMilestones.find((m) => m.stageCode === "5-1");
     expect(updated45?.status).toBe("COMPLETED");
     expect(updated51?.status).toBe("IN_PROGRESS");
+    expect(updated51?.plannedDueDate).toBe("2099-12-20");
     expect(advanceResult.newCurrentStage).toBe("PROD_SHIP");
   });
 

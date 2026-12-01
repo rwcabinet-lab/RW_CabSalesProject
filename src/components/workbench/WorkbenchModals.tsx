@@ -158,8 +158,13 @@ export function WorkbenchCompleteTaskModal({ onInvalidate }: CompleteTaskModalPr
   if (!taskToComplete) return null;
 
   const isDispatch =
+    taskToComplete.milestoneStageCode === "4-3" ||
+    taskToComplete.milestoneStageCode === "5-3" ||
     taskToComplete.subject === "派工" ||
     taskToComplete.subject?.includes("派工");
+  const isDrawingConfirm =
+    taskToComplete.milestoneStageCode === "4-5" ||
+    Boolean(taskToComplete.milestoneId && taskToComplete.subject === "對圖");
 
   const handleCompleteTask = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -167,6 +172,10 @@ export function WorkbenchCompleteTaskModal({ onInvalidate }: CompleteTaskModalPr
 
     if (isDispatch && !completionDate.trim()) {
       setCompletionError("請設定進場日期");
+      return;
+    }
+    if (isDrawingConfirm && !completionDate.trim()) {
+      setCompletionError("請設定預定出貨日期");
       return;
     }
 
@@ -217,7 +226,7 @@ export function WorkbenchCompleteTaskModal({ onInvalidate }: CompleteTaskModalPr
           [{taskToComplete.projectName}] {taskToComplete.subject}
         </p>
         <label className="mb-4 block text-sm font-semibold">
-          {isDispatch ? "進場日期" : "實際完成日"}
+          {isDispatch ? "進場日期" : isDrawingConfirm ? "預定出貨" : "實際完成日"}
           <input
             type="date"
             required
@@ -338,6 +347,9 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
     currentStageCode === "4-3" ||
     currentStageCode === "5-3" ||
     currentStageName === "派工";
+  const isDrawingConfirm =
+    currentStageCode === "4-5" ||
+    currentStageName === "對圖";
   const currentIndex = STANDARD_MILESTONE_STAGE_CODES.indexOf(currentStageCode);
   const nextStageCode =
     currentIndex !== -1 && currentIndex + 1 < STANDARD_MILESTONE_STAGE_CODES.length
@@ -390,6 +402,9 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
     setCanSubmitAudit(false);
     const nextIsJump = Boolean(immediateNextMilestone && nextId !== immediateNextMilestone.id);
     setSkipChecked(nextIsJump);
+    if (isDrawingConfirm) {
+      setAdvanceDate(nextIsJump ? getTaiwanDateString() : "");
+    }
   };
 
   const handleAdvance = async (e: React.FormEvent) => {
@@ -398,6 +413,10 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
 
     if (!isJumpMode && !skipChecked && isDispatch && !advanceDate.trim()) {
       setAdvanceError("請設定進場日期");
+      return;
+    }
+    if (!isJumpMode && isDrawingConfirm && !advanceDate.trim()) {
+      setAdvanceError("請設定預定出貨日期");
       return;
     }
 
@@ -420,10 +439,11 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
             skip: skipChecked,
             actualDueDate: skipChecked
               ? undefined
-              : isDispatch
+              : isDispatch || isDrawingConfirm
                 ? getTaiwanDateString()
                 : (advanceDate || getTaiwanDateString()),
             installationDate: !skipChecked && isDispatch ? advanceDate.trim() : undefined,
+            shippingDate: isDrawingConfirm ? advanceDate.trim() : undefined,
             notes: advanceNotes.trim() || undefined,
           };
 
@@ -570,9 +590,13 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
           </label>
         )}
 
-        {!skipChecked && (
+        {(!skipChecked || (!isJumpMode && isDrawingConfirm)) && (
           <label className="mb-4 block text-xs font-bold text-slate-700">
-            {!isJumpMode && isDispatch ? "進場日期" : "實際完成日"}
+            {!isJumpMode && isDispatch
+              ? "進場日期"
+              : !isJumpMode && isDrawingConfirm
+                ? "預定出貨"
+                : "實際完成日"}
             <input
               type="date"
               required

@@ -292,11 +292,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
       newTaskData: typeof data === "function" ? data(state.newTaskData) : { ...state.newTaskData, ...data },
     })),
   setTaskToComplete: (task) => {
-    const isDispatch = task?.subject === "派工" || task?.subject?.includes("派工");
+    const isDispatch =
+      task?.milestoneStageCode === "4-3" ||
+      task?.milestoneStageCode === "5-3" ||
+      task?.subject === "派工" ||
+      task?.subject?.includes("派工");
+    const isDrawingConfirm =
+      task?.milestoneStageCode === "4-5" ||
+      Boolean(task?.milestoneId && task?.subject === "對圖");
     set({
       taskToComplete: task,
       completionNotes: "",
-      completionDate: isDispatch ? "" : getTodayDate(),
+      completionDate: isDispatch || isDrawingConfirm ? "" : getTodayDate(),
     });
   },
   setCompletionNotes: (notes) => set({ completionNotes: notes }),
@@ -312,10 +319,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
       project?.activeMilestone?.stageCode === "4-3" ||
       project?.activeMilestone?.stageCode === "5-3" ||
       project?.activeMilestone?.stageName === "派工";
+    const isDrawingConfirm =
+      project?.activeMilestone?.stageCode === "4-5" ||
+      project?.activeMilestone?.stageName === "對圖";
     set({
       projectToAdvance: project,
       advanceNotes: "",
-      advanceDate: isDispatch ? "" : getTodayDate(),
+      advanceDate: isDispatch || isDrawingConfirm ? "" : getTodayDate(),
     });
   },
   setAdvanceNotes: (notes) => set({ advanceNotes: notes }),

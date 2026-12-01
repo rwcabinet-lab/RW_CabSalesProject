@@ -249,6 +249,7 @@ export interface TaskDTO {
   assignedById?: string | null;
   assignedByName?: string | null;
   milestoneId?: string | null;
+  milestoneStageCode?: string | null;
   taskType: TaskTypeDTO;
   subject: string;
   dueDatetime: string;

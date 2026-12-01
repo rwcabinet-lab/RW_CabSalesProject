@@ -38,7 +38,10 @@ import {
   STAGE_CODE_TO_PHASE,
   AUDIT_STAGE_CODES,
   QUOTE_STAGE_CODES,
+  LOCKED_ORDER_STAGE_CODES,
   formatAuditSubmittedAt,
+  getMilestonePlannedDateLabel,
+  isAutoTransitionStageCode,
   isClosureStageCode,
   isJumpableStageCode,
   isMilestoneSkipped,
@@ -459,6 +462,13 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
       toast.warning("已完成與進行中項目不可調整順序，僅可調整待開始項目的先後順序");
       return;
     }
+    if (
+      LOCKED_ORDER_STAGE_CODES.has(sourceMilestone.stageCode) ||
+      LOCKED_ORDER_STAGE_CODES.has(targetMilestone.stageCode)
+    ) {
+      toast.warning("「對圖 ➔ 生產 ➔ 出貨」與「進場安裝」為固定工序，不可調整先後順序");
+      return;
+    }
 
     const reorderedPhase = [...currentPhaseList];
     const [movedMilestone] = reorderedPhase.splice(sourceIndex, 1);
@@ -658,9 +668,14 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
     e.preventDefault();
     if (!completionModal) return;
     const isDispatch = completionModal.milestone.stageCode === "4-3" || completionModal.milestone.stageCode === "5-3";
+    const isDrawingConfirm = completionModal.milestone.stageCode === "4-5";
     const isSkip = completionModal.skip;
     if (!isSkip && isDispatch && !completionModal.actualDueDate.trim()) {
       toast.error("請設定進場日期");
+      return;
+    }
+    if (isDrawingConfirm && !completionModal.actualDueDate.trim()) {
+      toast.error("請設定預定出貨日期");
       return;
     }
     setAdvancing(true);
@@ -674,10 +689,11 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
           skip: isSkip,
           actualDueDate: isSkip
             ? undefined
-            : isDispatch
+            : isDispatch || isDrawingConfirm
               ? todayDate()
               : completionModal.actualDueDate,
           installationDate: !isSkip && isDispatch ? completionModal.actualDueDate.trim() : undefined,
+          shippingDate: isDrawingConfirm ? completionModal.actualDueDate.trim() : undefined,
           notes: completionModal.notes,
         }),
       });
@@ -755,6 +771,15 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
     setEditError("");
     try {
       const targetMilestone = milestones.find((item) => item.id === milestoneId);
+      if (
+        targetMilestone?.stageCode === "5-1" &&
+        (targetMilestone.status === "IN_PROGRESS" || targetMilestone.status === "OVERDUE") &&
+        !editForm.plannedDueDate.trim()
+      ) {
+        setEditError("生產進行中不可清空預定出貨日期");
+        setSaving(false);
+        return;
+      }
       const normalizedPrevAuditAt = targetMilestone?.auditSubmittedAt
         ? (/^\d{4}-\d{2}-\d{2}$/.test(targetMilestone.auditSubmittedAt) ? `${targetMilestone.auditSubmittedAt}T00:00` : targetMilestone.auditSubmittedAt)
         : "";
@@ -841,7 +866,14 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
 
   const handleRollback = async (targetMilestone: MilestoneWithLight) => {
     const stageName = MILESTONE_STAGE_LABELS[targetMilestone.stageCode] || "此項目";
-    if (!window.confirm(`確定要回退進度至【${stageName}】嗎？\n回退後，該項目將恢復為進行中狀態，而後續項目將重置為待開始。`)) {
+    const sortedCheck = [...milestones].sort((a, b) => a.stageOrder - b.stageOrder);
+    const hasCompletedProdAfter =
+      targetMilestone.stageCode === "4-5" &&
+      sortedCheck.some((item) => item.stageCode === "5-1" && item.status === "COMPLETED");
+    const confirmMsg = hasCompletedProdAfter
+      ? `確定要回退進度至【${stageName}】嗎？\n回退後，「對圖」將恢復為進行中狀態，而「生產」與「出貨」將一併重置為待開始。`
+      : `確定要回退進度至【${stageName}】嗎？\n回退後，該項目將恢復為進行中狀態，而後續項目將重置為待開始。`;
+    if (!window.confirm(confirmMsg)) {
       return;
     }
     setRollingBack(true);
@@ -894,7 +926,14 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
 
   const sortedAllMilestones = [...milestones].sort((a, b) => a.stageOrder - b.stageOrder);
   const pausedOrders = getPausedScheduleOrders(sortedAllMilestones);
-  const lastCompletedMilestone = [...sortedAllMilestones].reverse().find((m) => m.status === "COMPLETED");
+  const completedRegularMilestones = sortedAllMilestones.filter(
+    (m) => m.status === "COMPLETED" && !["X-1", "X-2"].includes(m.stageCode),
+  );
+  const rawLastCompleted = completedRegularMilestones[completedRegularMilestones.length - 1];
+  const rollbackTargetMilestone =
+    rawLastCompleted?.stageCode === "5-1"
+      ? [...completedRegularMilestones].reverse().find((m) => m.stageCode !== "5-1")
+      : rawLastCompleted;
   const currentActionableMilestone =
     project?.currentStage === "WRAP_UP"
       ? sortedAllMilestones.find((m) => m.stageCode === "X-1" && m.status !== "COMPLETED")
@@ -1177,9 +1216,11 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
               const isCurrentActionable = currentActionableMilestone?.id === m.id;
               const isActive = isCurrentActionable && m.status !== "COMPLETED" && !isSubsequent;
               const isQuoteStage = QUOTE_STAGE_CODES.has(m.stageCode);
+              const isAutoTransitionStage = isAutoTransitionStageCode(m.stageCode);
+              const isOrderLocked = LOCKED_ORDER_STAGE_CODES.has(m.stageCode);
               const isExpanded = !!expandedRecords[m.id];
               const records = recordsMap[m.id] || [];
-              const canDrag = canReorderMilestones && !isProjectLost && !isEditing && !isMutatingMilestones && m.status === "PENDING" && m.stageCode !== "6-1";
+              const canDrag = canReorderMilestones && !isProjectLost && !isEditing && !isMutatingMilestones && m.status === "PENDING" && !isOrderLocked;
               const isBeingDragged = draggedMilestoneId === m.id;
               const isDragOver = dragOverMilestoneId === m.id && draggedMilestoneId !== m.id;
               const canJumpToThis =
@@ -1251,10 +1292,14 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                         <div>
                           <label className="block text-slate-600 mb-1 font-semibold">
-                            {m.stageCode === "6-1" ? "進場日期" : "預定完成日"}
+                            {getMilestonePlannedDateLabel(m.stageCode, "input")}
+                            {m.stageCode === "5-1" && (m.status === "IN_PROGRESS" || m.status === "OVERDUE") && (
+                              <span className="text-red-500 ml-0.5">*</span>
+                            )}
                           </label>
                           <input
                             type="date"
+                            required={m.stageCode === "5-1" && (m.status === "IN_PROGRESS" || m.status === "OVERDUE")}
                             value={editForm.plannedDueDate}
                             onChange={(e) => setEditForm({ ...editForm, plannedDueDate: e.target.value })}
                             className="w-full border rounded p-1.5"
@@ -1340,7 +1385,7 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                                 />
                               </span>
                             ) : (
-                              <span title={!canReorderMilestones ? "您沒有拖曳變更進度順序的權限" : m.status === "COMPLETED" ? "已完成進度已鎖定工序" : "進行中進度不可調整順序"}>
+                              <span title={!canReorderMilestones ? "您沒有拖曳變更進度順序的權限" : m.status === "COMPLETED" ? "已完成進度已鎖定工序" : isOrderLocked ? "固定銜接工序不可調整順序" : "進行中進度不可調整順序"}>
                                 <Lock
                                   className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-300"
                                   aria-label="工序已鎖定"
@@ -1386,6 +1431,11 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                                   {isAuditSubmitted ? "等待審核" : "需審核"}
                                 </span>
                               )}
+                              {isAutoTransitionStage && m.status !== "COMPLETED" && !isProjectLost && !isSubsequent && (
+                                <span className="text-[10px] bg-sky-100 text-sky-700 border border-sky-200 px-2 py-0.5 rounded-full font-bold">
+                                  到期自動轉入出貨
+                                </span>
+                              )}
                               {!isProjectLost && !isSubsequent && m.trafficLight?.color === "RED" && (
                                 <span className="text-[10px] text-red-600 font-black">● {m.trafficLight.label}</span>
                               )}
@@ -1400,7 +1450,7 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                             <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 mt-1.5">
                               <span>負責人：<b className="text-slate-700">{m.assignedToName || "未指派"}</b></span>
                               {!isSubsequent && (
-                                <span>{m.stageCode === "6-1" ? "進場日期" : "預定完成"}：<b>{m.plannedDueDate || (isPaused ? "需追蹤" : "未設定")}</b></span>
+                                <span>{getMilestonePlannedDateLabel(m.stageCode, "short")}：<b>{m.plannedDueDate || (isPaused ? "需追蹤" : "未設定")}</b></span>
                               )}
                               {isAuditStage && m.auditSubmittedAt && (
                                 <span className="text-purple-700">實際提交審核：<b>{formatAuditSubmittedAt(m.auditSubmittedAt)}</b></span>
@@ -1447,15 +1497,16 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                             </button>
                           )}
 
-                          {/* [進度完成] 移至 [歷次紀錄] 左側 */}
-                          {isActive && !isProjectLost && (
+                          {/* [進度完成] 移至 [歷次紀錄] 左側（5-1 生產無手動完成與略過按鈕） */}
+                          {isActive && !isProjectLost && !isAutoTransitionStage && (
                             (!isAuditStage || (isAuditSubmitted && canReviewAudit)) ? (
                               <button
                                 type="button"
                                 disabled={isMutatingMilestones}
                                 onClick={() => {
                                   const isDispatch = m.stageCode === "4-3" || m.stageCode === "5-3";
-                                  setCompletionModal({ milestone: m, actualDueDate: isDispatch ? "" : todayDate(), notes: "", skip: false });
+                                  const isDrawingConfirm = m.stageCode === "4-5";
+                                  setCompletionModal({ milestone: m, actualDueDate: isDispatch || isDrawingConfirm ? "" : todayDate(), notes: "", skip: false });
                                 }}
                                 className="h-7 px-2.5 flex items-center justify-center gap-1 text-xs font-bold rounded bg-blue-600 text-white hover:bg-blue-700 shadow-sm transition disabled:opacity-50"
                               >
@@ -1466,7 +1517,7 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                                 <button
                                   type="button"
                                   disabled={isMutatingMilestones}
-                                  onClick={() => setCompletionModal({ milestone: m, actualDueDate: todayDate(), notes: "", skip: true })}
+                                  onClick={() => setCompletionModal({ milestone: m, actualDueDate: m.stageCode === "4-5" ? "" : todayDate(), notes: "", skip: true })}
                                   className="h-7 px-2.5 flex items-center justify-center gap-1 text-xs font-bold rounded bg-slate-600 text-white hover:bg-slate-700 shadow-sm transition disabled:opacity-50"
                                 >
                                   此項略過
@@ -1475,8 +1526,8 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                             )
                           )}
 
-                          {/* [回退至此] 同 [進度完成] 位置，移至 [歷次紀錄] 左側 */}
-                          {canRollback && !isProjectLost && lastCompletedMilestone?.id === m.id && (
+                          {/* [回退至此] 同 [進度完成] 位置，移至 [歷次紀錄] 左側（5-1 生產無回退鈕，出貨進行中時改由對圖顯示回退） */}
+                          {canRollback && !isProjectLost && !isAutoTransitionStage && rollbackTargetMilestone?.id === m.id && (
                             <button
                               type="button"
                               onClick={() => handleRollback(m)}
@@ -1549,7 +1600,7 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                                 <div className="flex items-center gap-3">
                                   <span className="font-bold text-slate-500">#{rIdx + 1}</span>
                                   {r.assignedToName && <span className="font-semibold text-blue-700">👤 {r.assignedToName}</span>}
-                                  {r.plannedDueDate && <span>{m.stageCode === "6-1" ? "進場：" : "預定："}{r.plannedDueDate}</span>}
+                                  {r.plannedDueDate && <span>{m.stageCode === "6-1" ? "進場：" : m.stageCode === "5-1" ? "預定出貨：" : "預定："}{r.plannedDueDate}</span>}
                                   {r.actualDueDate ? (
                                     <span className="text-emerald-700 font-semibold">實際：{r.actualDueDate}</span>
                                   ) : (
@@ -1579,7 +1630,7 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                           {newRecordForm && newRecordForm.milestoneId === m.id && (
                             <form onSubmit={handleAddRecord} className="mt-3 p-2.5 bg-blue-50/50 border border-blue-200 rounded-lg space-y-2 text-xs">
                               <div className="font-bold text-blue-900">填寫新紀錄</div>
-                              <div className={`grid grid-cols-2 gap-2 ${isQuoteStage ? "sm:grid-cols-5" : "sm:grid-cols-4"}`}>
+                              <div className={`grid grid-cols-2 gap-2 ${isQuoteStage ? "sm:grid-cols-5" : isAutoTransitionStage ? "sm:grid-cols-3" : "sm:grid-cols-4"}`}>
                                 <div>
                                   <label className="block text-slate-600 mb-0.5">負責人員</label>
                                   <select
@@ -1597,7 +1648,7 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                                 </div>
                                 <div>
                                   <label className="block text-slate-600 mb-0.5">
-                                    {m.stageCode === "6-1" ? "進場日期" : "預定完成日"}
+                                    {getMilestonePlannedDateLabel(m.stageCode, "input")}
                                   </label>
                                   <input
                                     type="date"
@@ -1606,15 +1657,17 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                                     className="w-full border rounded p-1"
                                   />
                                 </div>
-                                <div>
-                                  <label className="block text-slate-600 mb-0.5">實際完成日</label>
-                                  <input
-                                    type="date"
-                                    value={newRecordForm.actualDueDate}
-                                    onChange={(e) => setNewRecordForm({ ...newRecordForm, actualDueDate: e.target.value })}
-                                    className="w-full border rounded p-1"
-                                  />
-                                </div>
+                                {!isAutoTransitionStage && (
+                                  <div>
+                                    <label className="block text-slate-600 mb-0.5">實際完成日</label>
+                                    <input
+                                      type="date"
+                                      value={newRecordForm.actualDueDate}
+                                      onChange={(e) => setNewRecordForm({ ...newRecordForm, actualDueDate: e.target.value })}
+                                      className="w-full border rounded p-1"
+                                    />
+                                  </div>
+                                )}
                                 {isQuoteStage && (
                                   <div>
                                     <label className="block text-slate-600 mb-0.5">報價</label>
@@ -1787,7 +1840,7 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                   ? "略過此項目後（實際完成日留空，僅標示已略過），系統將自動啟動排在下一個順位的子進度。"
                   : "完成後，系統將自動啟動排在下一個順位的子進度，並連動更新案件總表當前進度。"}
               </p>
-              {!completionModal.skip && MILESTONE_STAGE_HINTS[completionModal.milestone.stageCode] && (
+              {(!completionModal.skip || completionModal.milestone.stageCode === "4-5") && MILESTONE_STAGE_HINTS[completionModal.milestone.stageCode] && (
                 <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center gap-2 font-medium">
                   <span className="text-sm">💡</span>
                   <span>提示：{MILESTONE_STAGE_HINTS[completionModal.milestone.stageCode]}</span>
@@ -1813,10 +1866,14 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                   </span>
                 </label>
               )}
-              {!completionModal.skip && (
+              {(!completionModal.skip || completionModal.milestone.stageCode === "4-5") && (
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    {completionModal.milestone.stageCode === "4-3" || completionModal.milestone.stageCode === "5-3" ? "進場日期" : "實際完成日"}
+                    {completionModal.milestone.stageCode === "4-3" || completionModal.milestone.stageCode === "5-3"
+                      ? "進場日期"
+                      : completionModal.milestone.stageCode === "4-5"
+                        ? "預定出貨"
+                        : "實際完成日"}
                   </label>
                   <input
                     type="date"

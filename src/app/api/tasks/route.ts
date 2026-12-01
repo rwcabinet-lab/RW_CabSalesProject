@@ -132,7 +132,7 @@ export async function PATCH(req: NextRequest) {
     if (!taskId || typeof isCompleted !== "boolean") {
       return NextResponse.json({ error: "缺少 taskId 或 isCompleted 狀態" }, { status: 400 });
     }
-    if (completedAt !== undefined) {
+    if (completedAt !== undefined && completedAt !== "") {
       const parsedDate =
         typeof completedAt === "string" && /^\d{4}-\d{2}-\d{2}$/.test(completedAt)
           ? new Date(`${completedAt}T00:00:00.000Z`)
@@ -144,6 +144,8 @@ export async function PATCH(req: NextRequest) {
       ) {
         return NextResponse.json({ error: "實際完成日格式無效" }, { status: 400 });
       }
+    } else if (completedAt !== undefined && typeof completedAt !== "string") {
+      return NextResponse.json({ error: "實際完成日格式無效" }, { status: 400 });
     }
 
     const task = await DataService.getTaskById(taskId);

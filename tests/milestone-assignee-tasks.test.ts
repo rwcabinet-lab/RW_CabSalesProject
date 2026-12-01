@@ -105,6 +105,7 @@ describe("Milestone Assignee & Task Lifecycle Logic (方案 A + 方案 B 待辦�
       const result = ScheduleEngine.advanceMilestone(mockMilestones, "m-2", {
         completedDate: "2026-11-05",
         notes: "已完成洽談",
+        currentDate: new Date("2026-11-05T10:00:00+08:00"),
       });
 
       expect(result.updatedMilestones.find((m) => m.id === "m-2")?.status).toBe("COMPLETED");
