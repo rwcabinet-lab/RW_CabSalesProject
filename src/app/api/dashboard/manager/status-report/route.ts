@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getUserFromRequest } from "@/lib/access-control";
 import { prisma } from "@/lib/prisma";
-import { MILESTONE_STAGE_LABELS, MilestoneStageCode } from "@/lib/constants";
+import { MILESTONE_STAGE_LABELS, MilestoneStageCode, resolveBillingInfoFromMilestones } from "@/lib/constants";
 import { handleApiError } from "@/lib/errors";
 import type {
+  BillingYearlyStatsDTO,
+  BillingYearSummaryDTO,
   ManagerProjectStatusReportDTO,
   ProjectStatusItemDTO,
   ProjectStatusYearGroupDTO,
@@ -153,8 +155,12 @@ export async function GET(req: NextRequest) {
               status: true,
               notes: true,
               plannedDueDate: true,
+              actualDueDate: true,
             },
             orderBy: { stageOrder: "asc" },
+          },
+          _count: {
+            select: { phases: true },
           },
         },
         orderBy: [{ expectedDate: "asc" }, { createdAt: "desc" }],
@@ -188,13 +194,37 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // 2. 分類處理
+    // 2. 分類處理 + 依立帳日月份統計
     const signedItems: ProjectStatusItemDTO[] = [];
     const estimatingItems: ProjectStatusItemDTO[] = [];
     const quotedItems: ProjectStatusItemDTO[] = [];
+    const billingBuckets = new Map<number, Map<number, { count: number; amount: number }>>();
+
+    const addBillingStat = (billingDateStr: string | null, amount: number) => {
+      if (!billingDateStr || billingDateStr.length < 7) return;
+      const yearNum = Number(billingDateStr.slice(0, 4));
+      const monthNum = Number(billingDateStr.slice(5, 7));
+      if (!Number.isInteger(yearNum) || !Number.isInteger(monthNum) || monthNum < 1 || monthNum > 12) return;
+      let yearMap = billingBuckets.get(yearNum);
+      if (!yearMap) {
+        yearMap = new Map<number, { count: number; amount: number }>();
+        billingBuckets.set(yearNum, yearMap);
+      }
+      const prev = yearMap.get(monthNum) ?? { count: 0, amount: 0 };
+      yearMap.set(monthNum, {
+        count: prev.count + 1,
+        amount: prev.amount + amount,
+      });
+    };
 
     for (const p of projects) {
       if (p.currentStage === "LOST") continue;
+
+      const amt = Number(p.quoteAmount) || Number(p.estimatedBudget) || 0;
+      if ((p._count?.phases ?? 0) === 0) {
+        const billingInfo = resolveBillingInfoFromMilestones(p.milestones);
+        addBillingStat(billingInfo.billingDate, amt);
+      }
 
       const mSigned = p.milestones.find((m) => m.stageCode === "3-6") ||
         p.milestones.find((m) => m.stageCode === "3-5" && !p.milestones.some((x) => x.stageCode === "3-6"));
@@ -211,7 +241,6 @@ export async function GET(req: NextRequest) {
 
       // 自動判定邏輯
       const autoSigned = mSigned?.status === "COMPLETED" || isPastContract;
-      const amt = Number(p.quoteAmount) || Number(p.estimatedBudget) || 0;
       const autoQuoted =
         !autoSigned &&
         (m32?.status === "COMPLETED" || (amt > 0 && m32?.status !== "IN_PROGRESS"));
@@ -344,11 +373,40 @@ export async function GET(req: NextRequest) {
       periods: periodsSummary,
     };
 
+    const yearSet = new Set<number>(billingBuckets.keys());
+    yearSet.add(selectedYear);
+    const availableYears = Array.from(yearSet).sort((a, b) => b - a);
+    const yearStats: Record<number, BillingYearSummaryDTO> = {};
+    for (const yr of availableYears) {
+      const monthMap = billingBuckets.get(yr);
+      let totalCount = 0;
+      let totalAmount = 0;
+      const months = Array.from({ length: 12 }, (_, idx) => {
+        const month = idx + 1;
+        const stat = monthMap?.get(month) ?? { count: 0, amount: 0 };
+        totalCount += stat.count;
+        totalAmount += stat.amount;
+        return {
+          month,
+          monthLabel: `${month}月`,
+          projectCount: stat.count,
+          totalAmount: stat.amount,
+        };
+      });
+      yearStats[yr] = { totalCount, totalAmount, months };
+    }
+
+    const billingMonthlyStats: BillingYearlyStatsDTO = {
+      availableYears,
+      yearStats,
+    };
+
     const report: ManagerProjectStatusReportDTO = {
       reportTitle: `${selectedMonth} 月份系統櫃部經營會議報告`,
       year: selectedYear,
       month: selectedMonth,
       targetSummary,
+      billingMonthlyStats,
       signedSection,
       estimatingSection,
       quotedSection,

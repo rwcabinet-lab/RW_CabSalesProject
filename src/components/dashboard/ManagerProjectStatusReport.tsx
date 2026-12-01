@@ -39,6 +39,7 @@ export function ManagerProjectStatusReport() {
 
   const [selectedYear, setSelectedYear] = useState<number>(2026);
   const [selectedMonth, setSelectedMonth] = useState<number>(10);
+  const [billingYear, setBillingYear] = useState<number>(2026);
   const [regionFilter, setRegionFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [stageView, setStageView] = useState<"ALL" | "SIGNED" | "ESTIMATING" | "QUOTED">("ALL");
@@ -546,6 +547,94 @@ export function ManagerProjectStatusReport() {
             </table>
           </div>
         </div>
+
+        {/* 1.5 依立帳日月份統計表格 */}
+        {(() => {
+          const stats = report.billingMonthlyStats;
+          const availableYears = stats?.availableYears?.length ? stats.availableYears : [selectedYear];
+          const activeBillingYear = availableYears.includes(billingYear) ? billingYear : availableYears[0];
+          const yearSummary = stats?.yearStats?.[activeBillingYear] ?? {
+            totalCount: 0,
+            totalAmount: 0,
+            months: Array.from({ length: 12 }, (_, idx) => ({
+              month: idx + 1,
+              monthLabel: `${idx + 1}月`,
+              projectCount: 0,
+              totalAmount: 0,
+            })),
+          };
+
+          return (
+            <div className="border border-slate-300 rounded-xl overflow-hidden shadow-sm w-full">
+              <div className="bg-[#8da35e] text-white px-6 py-3 font-bold flex flex-wrap items-center justify-between gap-3 text-base tracking-wide border-b border-[#7b9150]">
+                <div className="flex items-center gap-3">
+                  <span className="text-lg">依立帳日月份統計</span>
+                  <select
+                    aria-label="立帳統計年份"
+                    value={activeBillingYear}
+                    onChange={(e) => setBillingYear(Number(e.target.value))}
+                    className="rounded-lg border border-white/40 bg-white/95 px-2.5 py-1 text-sm font-bold text-slate-800 shadow-xs focus:outline-none focus:ring-2 focus:ring-amber-200"
+                  >
+                    {availableYears.map((yr) => (
+                      <option key={yr} value={yr}>
+                        {yr} 年
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center gap-6 text-sm sm:text-base">
+                  <span>
+                    年度合計：<span className="font-black text-amber-200 text-lg">{yearSummary.totalCount}</span> 件
+                  </span>
+                  <span>
+                    總金額：<span className="font-black text-white text-lg">${yearSummary.totalAmount.toLocaleString("en-US")}</span>
+                  </span>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto w-full">
+                <table className="w-full text-sm text-center border-collapse">
+                  <thead>
+                    <tr className="bg-[#eaf0dc] text-slate-800 font-bold border-b border-slate-300">
+                      <th className="py-2.5 px-4 border-r border-slate-300 w-1/3">月份</th>
+                      <th className="py-2.5 px-4 border-r border-slate-300 w-1/3">案件數</th>
+                      <th className="py-2.5 px-6 w-1/3 text-right pr-6">總金額</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {yearSummary.months.map((m) => (
+                      <tr
+                        key={m.month}
+                        className={`hover:bg-slate-50 transition-colors ${
+                          m.projectCount > 0 ? "text-slate-800" : "text-slate-400"
+                        }`}
+                      >
+                        <td className="py-2 px-4 border-r border-slate-200 font-semibold">
+                          {activeBillingYear}/{m.monthLabel}
+                        </td>
+                        <td className="py-2 px-4 border-r border-slate-200 tabular-nums font-bold">
+                          {m.projectCount} 件
+                        </td>
+                        <td className="py-2 px-6 text-right font-bold tabular-nums font-mono pr-6">
+                          ${m.totalAmount.toLocaleString("en-US")}
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="bg-[#f4f7ec] text-slate-900 font-black border-t-2 border-slate-300">
+                      <td className="py-2.5 px-4 border-r border-slate-300">{activeBillingYear} 年合計</td>
+                      <td className="py-2.5 px-4 border-r border-slate-300 tabular-nums">
+                        {yearSummary.totalCount} 件
+                      </td>
+                      <td className="py-2.5 px-6 text-right tabular-nums font-mono pr-6">
+                        ${yearSummary.totalAmount.toLocaleString("en-US")}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* 2. 【已簽約】全寬展開表格 */}
         {(stageView === "ALL" || stageView === "SIGNED") && (

@@ -477,11 +477,30 @@ export interface ExecutiveReportTargetSummaryDTO {
   periods: TargetPeriodSummaryDTO[];
 }
 
+export interface BillingMonthlyStatDTO {
+  month: number;
+  monthLabel: string;
+  projectCount: number;
+  totalAmount: number;
+}
+
+export interface BillingYearSummaryDTO {
+  totalCount: number;
+  totalAmount: number;
+  months: BillingMonthlyStatDTO[];
+}
+
+export interface BillingYearlyStatsDTO {
+  availableYears: number[];
+  yearStats: Record<number, BillingYearSummaryDTO>;
+}
+
 export interface ManagerProjectStatusReportDTO {
   reportTitle: string;
   year: number;
   month: number;
   targetSummary: ExecutiveReportTargetSummaryDTO;
+  billingMonthlyStats: BillingYearlyStatsDTO;
   signedSection: ProjectStatusSectionDTO;
   estimatingSection: ProjectStatusSectionDTO;
   quotedSection: ProjectStatusSectionDTO;

@@ -6,7 +6,7 @@ import {
   CheckSquare,
   Clock,
   Plus,
-  Edit3,
+  Pencil,
   CheckCircle2,
   X,
   Search,
@@ -788,9 +788,11 @@ export default function SalesWorkbenchPage() {
                                   <button
                                     type="button"
                                     onClick={() => openEditProject(p)}
-                                    className="inline-flex h-7 items-center justify-center rounded bg-amber-50 border border-amber-300 px-2.5 text-xs font-bold text-amber-800 hover:bg-amber-100 hover:border-amber-400 shadow-2xs transition-colors whitespace-nowrap"
+                                    className="inline-flex h-7 items-center justify-center rounded bg-amber-50 border border-amber-300 px-2 text-xs font-bold text-amber-800 hover:bg-amber-100 hover:border-amber-400 shadow-2xs transition-colors whitespace-nowrap"
+                                    title="編輯"
+                                    aria-label="編輯案件"
                                   >
-                                    編輯
+                                    <Pencil className="h-3.5 w-3.5" />
                                   </button>
                                   <button
                                     type="button"
@@ -979,8 +981,10 @@ export default function SalesWorkbenchPage() {
                                           type="button"
                                           onClick={() => openEditProject(phase)}
                                           className="inline-flex h-7 items-center justify-center rounded bg-amber-50 border border-amber-300 px-2 text-xs font-bold text-amber-800 hover:bg-amber-100 hover:border-amber-400 shadow-2xs transition-colors whitespace-nowrap"
+                                          title="編輯"
+                                          aria-label="編輯分期"
                                         >
-                                          編輯
+                                          <Pencil className="h-3.5 w-3.5" />
                                         </button>
                                         <Link
                                           href={`/projects/${phase.id}/milestones`}

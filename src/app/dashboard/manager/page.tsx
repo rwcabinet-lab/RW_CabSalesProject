@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useEffect, Fragment } from "react";
 import dynamic from "next/dynamic";
-import { Users, CheckSquare, TrendingUp, Sparkles, Trash2, Search, X, RefreshCw, Pin, RotateCcw, ChevronDown, ChevronRight, Layers } from "lucide-react";
+import { Users, CheckSquare, TrendingUp, Sparkles, Pencil, Trash2, Search, X, RefreshCw, Pin, RotateCcw, ChevronDown, ChevronRight, Layers } from "lucide-react";
 import Link from "next/link";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/stores/useToastStore";
@@ -942,9 +942,11 @@ export default function ManagerDashboardPage() {
                                 <button
                                   type="button"
                                   onClick={() => openEditProject(p)}
-                                  className="inline-flex h-7 items-center justify-center rounded bg-amber-50 border border-amber-300 px-2.5 text-xs font-bold text-amber-800 hover:bg-amber-100 hover:border-amber-400 shadow-2xs transition-colors whitespace-nowrap"
+                                  className="inline-flex h-7 items-center justify-center rounded bg-amber-50 border border-amber-300 px-2 text-xs font-bold text-amber-800 hover:bg-amber-100 hover:border-amber-400 shadow-2xs transition-colors whitespace-nowrap"
+                                  title="編輯"
+                                  aria-label="編輯案件"
                                 >
-                                  編輯
+                                  <Pencil className="h-3.5 w-3.5" />
                                 </button>
                                 <button
                                   type="button"
@@ -1141,8 +1143,10 @@ export default function ManagerDashboardPage() {
                                         type="button"
                                         onClick={() => openEditProject(phase)}
                                         className="inline-flex h-7 items-center justify-center rounded bg-amber-50 border border-amber-300 px-2 text-xs font-bold text-amber-800 hover:bg-amber-100 hover:border-amber-400 shadow-2xs transition-colors whitespace-nowrap"
+                                        title="編輯"
+                                        aria-label="編輯分期"
                                       >
-                                        編輯
+                                        <Pencil className="h-3.5 w-3.5" />
                                       </button>
                                       {canDeletePhase && (
                                         <button
