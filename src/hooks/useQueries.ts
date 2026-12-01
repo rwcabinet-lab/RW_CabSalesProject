@@ -38,6 +38,7 @@ export const QUERY_KEYS = {
   projectTasks: (projectId: string, isCompleted: boolean) =>
     ["projects", projectId, "tasks", isCompleted ? "completed" : "active"] as const,
   columnConfig: ["projects", "columns-config"] as const,
+  milestoneDefaultDays: ["projects", "milestone-default-days"] as const,
   customerTypeStartStages: ["projects", "start-stages-config"] as const,
   workbench: ["dashboard", "workbench"] as const,
   managerDashboard: () => ["dashboard", "manager"] as const,
@@ -120,6 +121,24 @@ export function useColumnConfigQuery() {
 /**
  * 取得管理頁面設定之各客戶類型預設起始進度設定（快取 5 分鐘）
  */
+/**
+ * 取得管理頁面設定之各階段進度預設天數（快取 5 分鐘）
+ */
+export function useMilestoneDefaultDaysQuery() {
+  return useQuery({
+    queryKey: QUERY_KEYS.milestoneDefaultDays,
+    queryFn: async (): Promise<Record<string, number>> => {
+      const res = await fetch("/api/admin/config?key=stageDays", { cache: "no-store" });
+      const data = (await res.json()) as ApiResponse<{ stageDays: Record<string, number> }>;
+      if (!res.ok || !data.stageDays) {
+        throw new Error(data.error || "無法取得各階段進度預設天數");
+      }
+      return data.stageDays;
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+}
+
 export function useCustomerTypeStartStagesQuery() {
   return useQuery({
     queryKey: QUERY_KEYS.customerTypeStartStages,

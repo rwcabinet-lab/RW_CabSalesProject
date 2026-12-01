@@ -5,13 +5,15 @@ import { X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { useShallow } from "zustand/react/shallow";
-import { QUERY_KEYS, useSessionQuery } from "@/hooks/useQueries";
+import { QUERY_KEYS, useMilestoneDefaultDaysQuery, useSessionQuery } from "@/hooks/useQueries";
 import { getTaiwanDateString, getTaiwanDateTimeString } from "@/lib/schedule-engine";
 import { toast } from "@/stores/useToastStore";
 import {
+  MILESTONE_DEFAULT_DAYS,
   MILESTONE_STAGE_LABELS,
   STANDARD_MILESTONE_STAGE_CODES,
   isJumpableStageCode,
+  parseInstallDaysInput,
 } from "@/lib/constants";
 import type { ApiResponse, MilestoneDTO, TaskDTO, UserDTO, WorkbenchDashboardDTO, WorkbenchProjectDTO } from "@/types/dto";
 
@@ -154,6 +156,14 @@ export function WorkbenchCompleteTaskModal({ onInvalidate }: CompleteTaskModalPr
 
   const [completingTask, setCompletingTask] = useState(false);
   const [completionError, setCompletionError] = useState("");
+  const { data: stageDays } = useMilestoneDefaultDaysQuery();
+  const defaultInstallDays = String(stageDays?.["6-1"] ?? MILESTONE_DEFAULT_DAYS["6-1"] ?? 5);
+  const [installDaysInput, setInstallDaysInput] = useState("");
+
+  useEffect(() => {
+    setInstallDaysInput(defaultInstallDays);
+    setCompletionError("");
+  }, [taskToComplete?.id, defaultInstallDays]);
 
   if (!taskToComplete) return null;
 
@@ -174,6 +184,15 @@ export function WorkbenchCompleteTaskModal({ onInvalidate }: CompleteTaskModalPr
       setCompletionError("請設定進場日期");
       return;
     }
+    let parsedInstallDays: number | undefined;
+    if (isDispatch) {
+      const parsed = parseInstallDaysInput(installDaysInput);
+      if (!parsed.valid) {
+        setCompletionError("安裝天數須為大於等於 1 的整數，不可留白");
+        return;
+      }
+      parsedInstallDays = parsed.value;
+    }
     if (isDrawingConfirm && !completionDate.trim()) {
       setCompletionError("請設定預定出貨日期");
       return;
@@ -192,6 +211,7 @@ export function WorkbenchCompleteTaskModal({ onInvalidate }: CompleteTaskModalPr
           isCompleted: true,
           resultNotes: completionNotes.trim(),
           completedAt,
+          ...(isDispatch && parsedInstallDays ? { installDays: parsedInstallDays } : {}),
         }),
       });
       const result = (await res.json()) as ApiResponse<{ success: boolean; task: TaskDTO }>;
@@ -235,6 +255,20 @@ export function WorkbenchCompleteTaskModal({ onInvalidate }: CompleteTaskModalPr
             className="mt-2 w-full rounded border p-2 font-normal"
           />
         </label>
+        {isDispatch && (
+          <label className="mb-4 block text-sm font-semibold">
+            安裝天數 *
+            <input
+              type="number"
+              min="1"
+              step="1"
+              required
+              value={installDaysInput}
+              onChange={(e) => setInstallDaysInput(e.target.value)}
+              className="mt-2 w-full rounded border p-2 font-normal text-right tabular-nums"
+            />
+          </label>
+        )}
         <label className="block text-sm font-semibold">
           完成備註
           <textarea
@@ -298,6 +332,9 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
   const [loadingMilestones, setLoadingMilestones] = useState(false);
   const [selectedTargetId, setSelectedTargetId] = useState<string>("");
   const [skipChecked, setSkipChecked] = useState(false);
+  const { data: stageDays } = useMilestoneDefaultDaysQuery();
+  const defaultInstallDays = String(stageDays?.["6-1"] ?? MILESTONE_DEFAULT_DAYS["6-1"] ?? 5);
+  const [advanceInstallDays, setAdvanceInstallDays] = useState("");
 
   const isManager = ["ADMIN", "LEVEL_MANAGER", "SALES_MANAGER"].includes(sessionUser?.role || "");
   const canJumpOrSkip = Boolean(
@@ -313,6 +350,9 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
     setSelectedTargetId("");
     setSkipChecked(false);
     setProjectMilestones([]);
+    setAdvanceInstallDays(
+      projectToAdvance?.installDays != null ? String(projectToAdvance.installDays) : defaultInstallDays,
+    );
 
     if (!projectToAdvance?.id || !canJumpOrSkip) return;
     let active = true;
@@ -415,6 +455,15 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
       setAdvanceError("請設定進場日期");
       return;
     }
+    let parsedInstallDays: number | undefined;
+    if (!isJumpMode && !skipChecked && isDispatch) {
+      const parsed = parseInstallDaysInput(advanceInstallDays);
+      if (!parsed.valid) {
+        setAdvanceError("安裝天數須為大於等於 1 的整數，不可留白");
+        return;
+      }
+      parsedInstallDays = parsed.value;
+    }
     if (!isJumpMode && isDrawingConfirm && !advanceDate.trim()) {
       setAdvanceError("請設定預定出貨日期");
       return;
@@ -443,6 +492,7 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
                 ? getTaiwanDateString()
                 : (advanceDate || getTaiwanDateString()),
             installationDate: !skipChecked && isDispatch ? advanceDate.trim() : undefined,
+            installDays: !skipChecked && isDispatch ? parsedInstallDays : undefined,
             shippingDate: isDrawingConfirm ? advanceDate.trim() : undefined,
             notes: advanceNotes.trim() || undefined,
           };
@@ -591,20 +641,36 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
         )}
 
         {(!skipChecked || (!isJumpMode && isDrawingConfirm)) && (
-          <label className="mb-4 block text-xs font-bold text-slate-700">
-            {!isJumpMode && isDispatch
-              ? "進場日期"
-              : !isJumpMode && isDrawingConfirm
-                ? "預定出貨"
-                : "實際完成日"}
-            <input
-              type="date"
-              required
-              value={advanceDate}
-              onChange={(e) => setAdvanceDate(e.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-slate-300 p-2 text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            />
-          </label>
+          <div className="mb-4 space-y-3">
+            <label className="block text-xs font-bold text-slate-700">
+              {!isJumpMode && isDispatch
+                ? "進場日期"
+                : !isJumpMode && isDrawingConfirm
+                  ? "預定出貨"
+                  : "實際完成日"}
+              <input
+                type="date"
+                required
+                value={advanceDate}
+                onChange={(e) => setAdvanceDate(e.target.value)}
+                className="mt-1.5 w-full rounded-lg border border-slate-300 p-2 text-xs font-medium focus:ring-2 focus:ring-blue-500 focus:outline-none"
+              />
+            </label>
+            {!isJumpMode && isDispatch && (
+              <label className="block text-xs font-bold text-slate-700">
+                安裝天數 *
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  required
+                  value={advanceInstallDays}
+                  onChange={(e) => setAdvanceInstallDays(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 p-2 text-xs font-medium text-right tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                />
+              </label>
+            )}
+          </div>
         )}
 
         <label className="block text-xs font-bold text-slate-700">
@@ -682,11 +748,14 @@ export function WorkbenchAddPhaseModal({
   const [saving, setSaving] = useState(false);
   const [phaseName, setPhaseName] = useState("");
   const [expectedDate, setExpectedDate] = useState("");
+  const [installDaysInput, setInstallDaysInput] = useState("");
   const [billingDate, setBillingDate] = useState("");
   const [quoteAmount, setQuoteAmount] = useState("");
   const [cost, setCost] = useState("");
   const [unitCount, setUnitCount] = useState("");
   const [salesRepId, setSalesRepId] = useState("");
+  const { data: stageDays } = useMilestoneDefaultDaysQuery();
+  const defaultInstallDays = String(stageDays?.["6-1"] ?? MILESTONE_DEFAULT_DAYS["6-1"] ?? 5);
 
   useEffect(() => {
     if (projectToAddPhase) {
@@ -695,12 +764,16 @@ export function WorkbenchAddPhaseModal({
       setPhaseName(`第 ${nextNum} 期`);
       if (!hasExistingPhases) {
         setExpectedDate(projectToAddPhase.expectedDate ? projectToAddPhase.expectedDate.slice(0, 10) : "");
+        setInstallDaysInput(
+          projectToAddPhase.installDays != null ? String(projectToAddPhase.installDays) : defaultInstallDays,
+        );
         setBillingDate(projectToAddPhase.billingDate ? projectToAddPhase.billingDate.slice(0, 10) : "");
         setQuoteAmount(projectToAddPhase.quoteAmount != null ? String(projectToAddPhase.quoteAmount) : "");
         setCost(projectToAddPhase.cost != null ? String(projectToAddPhase.cost) : "");
         setUnitCount(projectToAddPhase.unitCount != null ? String(projectToAddPhase.unitCount) : "");
       } else {
         setExpectedDate("");
+        setInstallDaysInput(defaultInstallDays);
         setBillingDate("");
         setQuoteAmount("");
         setCost("");
@@ -708,13 +781,18 @@ export function WorkbenchAddPhaseModal({
       }
       setSalesRepId(projectToAddPhase.salesRepId || selectableUsers[0]?.id || "");
     }
-  }, [projectToAddPhase, selectableUsers]);
+  }, [projectToAddPhase, selectableUsers, defaultInstallDays]);
 
   if (!projectToAddPhase) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!phaseName.trim()) return;
+    const parsedDays = parseInstallDaysInput(installDaysInput);
+    if (!parsedDays.valid) {
+      toast.error("安裝天數須為大於等於 1 的整數，不可留白");
+      return;
+    }
     setSaving(true);
     try {
       const res = await fetch(`/api/projects/${projectToAddPhase.id}/phases`, {
@@ -723,6 +801,7 @@ export function WorkbenchAddPhaseModal({
         body: JSON.stringify({
           phaseName: phaseName.trim(),
           expectedDate: expectedDate || undefined,
+          installDays: parsedDays.value,
           billingDate: billingDate || undefined,
           quoteAmount: quoteAmount ? Math.round(Number(quoteAmount)) : undefined,
           cost: cost ? Math.round(Number(cost)) : undefined,
@@ -793,6 +872,19 @@ export function WorkbenchAddPhaseModal({
               value={expectedDate}
               onChange={(e) => setExpectedDate(e.target.value)}
               className="mt-1 w-full rounded border border-slate-300 p-2 text-xs font-normal focus:ring-2 focus:ring-blue-500 focus:outline-none"
+            />
+          </label>
+
+          <label className="font-semibold text-slate-700">
+            安裝天數 *
+            <input
+              type="number"
+              min="1"
+              step="1"
+              required
+              value={installDaysInput}
+              onChange={(e) => setInstallDaysInput(e.target.value)}
+              className="mt-1 w-full rounded border border-slate-300 p-2 text-xs font-normal text-right tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
             />
           </label>
 

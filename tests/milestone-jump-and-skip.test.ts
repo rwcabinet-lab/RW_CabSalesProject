@@ -171,7 +171,7 @@ describe("一鍵跳轉、單項略過與進場日獨立時程機制", () => {
       expect(m72.isSubsequentToPaused).toBe(false);
     });
 
-    it("正常完成 4-3 派工設定進場日時，同步更新 6-1 並往後推算 6-2~6-5", () => {
+    it("正常完成 4-3 派工設定進場日時，同步更新 6-1（進場日＋安裝天數）並往後推算 6-2~6-5", () => {
       const list = buildFullMilestones();
       for (const m of list) {
         if (m.stageOrder < 16) {
@@ -187,11 +187,11 @@ describe("一鍵跳轉、單項略過與進場日獨立時程機制", () => {
         currentDate: fixedToday,
       });
 
-      expect(res.updatedMilestones.find((m) => m.stageCode === "6-1")?.plannedDueDate).toBe("2026-12-10");
-      expect(res.updatedMilestones.find((m) => m.stageCode === "6-2")?.plannedDueDate).toBe("2026-12-13");
-      expect(res.updatedMilestones.find((m) => m.stageCode === "6-3")?.plannedDueDate).toBe("2026-12-15");
-      expect(res.updatedMilestones.find((m) => m.stageCode === "6-4")?.plannedDueDate).toBe("2026-12-17");
-      expect(res.updatedMilestones.find((m) => m.stageCode === "6-5")?.plannedDueDate).toBe("2026-12-19");
+      expect(res.updatedMilestones.find((m) => m.stageCode === "6-1")?.plannedDueDate).toBe("2026-12-15");
+      expect(res.updatedMilestones.find((m) => m.stageCode === "6-2")?.plannedDueDate).toBe("2026-12-18");
+      expect(res.updatedMilestones.find((m) => m.stageCode === "6-3")?.plannedDueDate).toBe("2026-12-20");
+      expect(res.updatedMilestones.find((m) => m.stageCode === "6-4")?.plannedDueDate).toBe("2026-12-22");
+      expect(res.updatedMilestones.find((m) => m.stageCode === "6-5")?.plannedDueDate).toBe("2026-12-24");
     });
   });
 

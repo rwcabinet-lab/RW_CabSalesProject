@@ -144,6 +144,7 @@ export interface ProjectDTO {
   currentStage: string;
   isDelayed: boolean;
   expectedDate?: string;
+  installDays?: number | null;
   billingDate?: string | null;
   isBillingCompleted?: boolean;
   estimatedBudget?: number;
@@ -166,6 +167,7 @@ export interface WorkbenchProjectDTO {
   defaultDiscount: number;
   siteCondition: string;
   expectedDate: string;
+  installDays?: number | null;
   billingDate?: string | null;
   isBillingCompleted?: boolean;
   currentStage: string;
@@ -211,6 +213,7 @@ export interface MilestoneDTO {
   notes?: string | null;
   auditSubmitted?: boolean;
   auditSubmittedAt?: string | null;
+  installDays?: number | null;
   trafficLight?: TrafficLightDTO;
   plannedStart?: string | null;
   plannedEnd?: string | null;
@@ -348,6 +351,7 @@ export interface ManagerProjectOverviewDTO {
   isClosed?: boolean;
   trafficLight: TrafficLightDTO;
   expectedDate: string;
+  installDays?: number | null;
   billingDate?: string | null;
   isBillingCompleted?: boolean;
   unitCount?: number;

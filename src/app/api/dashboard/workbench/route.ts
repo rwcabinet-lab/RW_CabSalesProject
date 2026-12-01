@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DataService } from "@/lib/data-service";
 import { ScheduleEngine } from "@/lib/schedule-engine";
-import { MILESTONE_STAGE_LABELS, resolveBillingInfoFromMilestones } from "@/lib/constants";
+import { MILESTONE_STAGE_LABELS, resolveBillingInfoFromMilestones, resolveInstallDaysFromMilestones } from "@/lib/constants";
 import { getUserFromRequest } from "@/lib/access-control";
 import { handleApiError } from "@/lib/errors";
 
@@ -94,6 +94,7 @@ export async function GET(req: NextRequest) {
         const isClosed = ScheduleEngine.isProjectClosed(p, milestones);
         const isDelayed = isClosed || p.currentStage === "LOST" ? false : ScheduleEngine.isProjectDelayed(p, milestones);
         const billingInfo = resolveBillingInfoFromMilestones(milestones);
+        const installDays = resolveInstallDaysFromMilestones(milestones);
 
         return {
           id: p.id,
@@ -104,6 +105,7 @@ export async function GET(req: NextRequest) {
           defaultDiscount: p.defaultDiscount,
           siteCondition: p.siteCondition || "",
           expectedDate: p.expectedDate || "",
+          installDays,
           billingDate: billingInfo.billingDate || "",
           isBillingCompleted: billingInfo.isBillingCompleted,
           currentStage: p.currentStage,

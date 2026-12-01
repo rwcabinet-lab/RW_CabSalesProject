@@ -200,6 +200,32 @@ export function parseAuditSubmittedAtInput(
   return { valid: false };
 }
 
+function parseAttachmentMetaObject(existingAttachments?: string | null): Record<string, unknown> {
+  if (!existingAttachments) return {};
+  const trimmed = existingAttachments.trim();
+  if (!trimmed) return {};
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return { ...(parsed as Record<string, unknown>) };
+      }
+    } catch {
+      return { raw: existingAttachments };
+    }
+  }
+  return { raw: existingAttachments };
+}
+
+function serializeAttachmentMetaObject(meta: Record<string, unknown>): string | null {
+  const keys = Object.keys(meta);
+  if (keys.length === 0) return null;
+  if (keys.length === 1 && typeof meta.raw === "string") {
+    return meta.raw;
+  }
+  return JSON.stringify(meta);
+}
+
 /** 自里程碑 attachments JSON 欄位萃取實際提交審核時間（無則回傳 null） */
 export function extractAuditSubmittedAt(attachments?: string | null): string | null {
   if (!attachments) return null;
@@ -220,35 +246,71 @@ export function withAuditSubmittedAtInAttachments(
   existingAttachments: string | null | undefined,
   auditSubmittedAt: string | null,
 ): string | null {
-  let meta: Record<string, unknown> = {};
-  if (existingAttachments) {
-    const trimmed = existingAttachments.trim();
-    if (trimmed.startsWith("{")) {
-      try {
-        const parsed = JSON.parse(trimmed);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          meta = { ...(parsed as Record<string, unknown>) };
-        }
-      } catch {
-        meta = { raw: existingAttachments };
-      }
-    } else if (trimmed) {
-      meta = { raw: existingAttachments };
-    }
-  }
-
+  const meta = parseAttachmentMetaObject(existingAttachments);
   if (auditSubmittedAt) {
     meta.auditSubmittedAt = auditSubmittedAt;
   } else {
     delete meta.auditSubmittedAt;
   }
+  return serializeAttachmentMetaObject(meta);
+}
 
-  const keys = Object.keys(meta);
-  if (keys.length === 0) return null;
-  if (keys.length === 1 && typeof meta.raw === "string") {
-    return meta.raw;
+/** 驗證安裝天數輸入值（須為大於等於 1 之正整數，不可留白） */
+export function parseInstallDaysInput(
+  value: unknown,
+): { valid: true; value: number } | { valid: false } {
+  if (value === null || value === undefined || value === "") {
+    return { valid: false };
   }
-  return JSON.stringify(meta);
+  const num = typeof value === "number" ? value : Number(String(value).trim());
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num < 1) {
+    return { valid: false };
+  }
+  return { valid: true, value: num };
+}
+
+/** 自 6-1 進場安裝里程碑 attachments JSON 欄位萃取安裝天數（未設定則回傳 null） */
+export function extractInstallDays(attachments?: string | null): number | null {
+  if (!attachments) return null;
+  const trimmed = attachments.trim();
+  if (!trimmed.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as { installDays?: unknown };
+    const result = parseInstallDaysInput(parsed?.installDays);
+    return result.valid ? result.value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 將安裝天數寫入（或清除）attachments JSON 欄位，保留既有的其他附檔資訊 */
+export function withInstallDaysInAttachments(
+  existingAttachments: string | null | undefined,
+  installDays: number | null,
+): string | null {
+  const meta = parseAttachmentMetaObject(existingAttachments);
+  if (installDays !== null && Number.isInteger(installDays) && installDays >= 1) {
+    meta.installDays = installDays;
+  } else {
+    delete meta.installDays;
+  }
+  return serializeAttachmentMetaObject(meta);
+}
+
+/** 由 6-1【進場安裝】里程碑萃取安裝天數（無則回傳 null） */
+export function resolveInstallDaysFromMilestones(
+  milestones: Array<{
+    stageCode: string;
+    attachments?: string | null;
+    installDays?: number | null;
+  }>,
+): number | null {
+  const m61 = milestones.find((m) => m.stageCode === "6-1");
+  if (!m61) return null;
+  if (typeof m61.installDays === "number" && Number.isInteger(m61.installDays) && m61.installDays >= 1) {
+    return m61.installDays;
+  }
+  return extractInstallDays(m61.attachments);
 }
 
 /** 格式化顯示實際提交審核時間（例如 2026-11-24T11:05 -> 2026-11-24 11:05） */

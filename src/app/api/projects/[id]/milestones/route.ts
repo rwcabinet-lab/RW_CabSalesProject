@@ -14,7 +14,9 @@ import {
   STANDARD_MILESTONE_STAGE_CODES,
   isJumpableStageCode,
   parseAuditSubmittedAtInput,
+  parseInstallDaysInput,
   resolveBillingInfoFromMilestones,
+  resolveInstallDaysFromMilestones,
 } from "@/lib/constants";
 import { AppError, handleApiError } from "@/lib/errors";
 
@@ -50,11 +52,13 @@ function attachTrafficLights<
 
 function withProjectBillingInfo<T extends Record<string, unknown>>(
   project: T,
-  milestones: Array<{ stageCode: string; status: string; plannedDueDate?: string | null; actualDueDate?: string | null }>,
+  milestones: Array<{ stageCode: string; status: string; plannedDueDate?: string | null; actualDueDate?: string | null; attachments?: string | null; installDays?: number | null }>,
 ) {
   const { billingDate, isBillingCompleted } = resolveBillingInfoFromMilestones(milestones);
+  const installDays = resolveInstallDaysFromMilestones(milestones);
   return {
     ...project,
+    ...(installDays !== null ? { installDays } : {}),
     billingDate: billingDate ?? undefined,
     isBillingCompleted,
   };
@@ -133,6 +137,7 @@ export async function PUT(
       reason,
       actualDueDate,
       installationDate,
+      installDays,
       shippingDate,
       auditSubmittedAt,
       isCompleted,
@@ -508,9 +513,19 @@ export async function PUT(
       }
       if (
         !updates ||
-        Object.keys(updates).some((key) => !["plannedDueDate", "assignedToId", "priority", "notes", "auditSubmittedAt"].includes(key))
+        Object.keys(updates).some((key) => !["plannedDueDate", "assignedToId", "priority", "notes", "auditSubmittedAt", "installDays"].includes(key))
       ) {
-        return NextResponse.json({ error: "僅可編輯預定完成日、負責人、優先度、備註及實際提交審核時間" }, { status: 400 });
+        return NextResponse.json({ error: "僅可編輯預定完成日、負責人、優先度、備註、實際提交審核時間及安裝天數" }, { status: 400 });
+      }
+      if (updates.installDays !== undefined) {
+        if (targetMilestone?.stageCode !== "6-1") {
+          return NextResponse.json({ error: "僅「進場安裝」項目可設定安裝天數" }, { status: 400 });
+        }
+        const parsedInstallDays = parseInstallDaysInput(updates.installDays);
+        if (!parsedInstallDays.valid) {
+          return NextResponse.json({ error: "安裝天數須為大於等於 1 的整數，不可留白" }, { status: 400 });
+        }
+        updates.installDays = parsedInstallDays.value;
       }
       if (
         (updates.plannedDueDate !== undefined &&
@@ -608,6 +623,7 @@ export async function PUT(
         effShippingDate = candidateShip;
       }
 
+      let parsedAdvanceInstallDays: number | undefined;
       if (!isSkip) {
         if (isDispatch) {
           const effInstallationDate = (installationDate || actualDueDate)?.trim();
@@ -616,6 +632,13 @@ export async function PUT(
           }
           if (!isValidDateOnly(effInstallationDate)) {
             return NextResponse.json({ error: "進場日期格式無效" }, { status: 400 });
+          }
+          if (installDays !== undefined) {
+            const parsed = parseInstallDaysInput(installDays);
+            if (!parsed.valid) {
+              return NextResponse.json({ error: "安裝天數須為大於等於 1 的整數，不可留白" }, { status: 400 });
+            }
+            parsedAdvanceInstallDays = parsed.value;
           }
         } else if (!isDrawingConfirm && actualDueDate !== undefined && !isValidDateOnly(actualDueDate)) {
           return NextResponse.json({ error: "實際完成日格式無效" }, { status: 400 });
@@ -674,6 +697,7 @@ export async function PUT(
                 ? (actualDueDate && actualDueDate !== effShippingDate ? actualDueDate : getTaiwanDateString())
                 : actualDueDate,
           installationDate: effInstallationDate,
+          installDays: parsedAdvanceInstallDays,
           shippingDate: effShippingDate,
           skip: isSkip,
         },
@@ -713,7 +737,7 @@ export async function PUT(
       return NextResponse.json({ error: "您無權使用後續日期同步平移功能" }, { status: 403 });
     }
 
-    const { milestone: updated, allMilestones, newStage, isDelayed: updatedIsDelayed } = await DataService.updateMilestone(
+    const { milestone: updated, allMilestones, newStage, isDelayed: updatedIsDelayed, updatedExpectedDate } = await DataService.updateMilestone(
       projectId,
       milestoneId,
       updates || {},
@@ -727,7 +751,12 @@ export async function PUT(
     const { milestones: evaluatedMilestones, isDelayed: evalDelayed } = ScheduleEngine.evaluateMilestones(allMilestones);
     const finalIsDelayed = typeof updatedIsDelayed === "boolean" ? updatedIsDelayed : evalDelayed;
     const updatedProject = withProjectBillingInfo(
-      { ...project, ...(newStage ? { currentStage: newStage } : {}), isDelayed: finalIsDelayed },
+      {
+        ...project,
+        ...(updatedExpectedDate !== undefined ? { expectedDate: updatedExpectedDate ?? undefined } : {}),
+        ...(newStage ? { currentStage: newStage } : {}),
+        isDelayed: finalIsDelayed,
+      },
       evaluatedMilestones,
     );
 

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DataService } from "@/lib/data-service";
 import { getUserFromRequest } from "@/lib/access-control";
+import { parseInstallDaysInput } from "@/lib/constants";
 import { handleApiError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 
@@ -65,10 +66,18 @@ export async function POST(req: NextRequest) {
     if (!user) return NextResponse.json({ error: "請先登入" }, { status: 401 });
 
     const body = await req.json();
-    const { projectName, customerId, siteAddress, siteCondition, expectedDate, billingDate, unitCount, cost, quoteAmount, salesRepId, startStageCode } = body;
+    const { projectName, customerId, siteAddress, siteCondition, expectedDate, installDays, billingDate, unitCount, cost, quoteAmount, salesRepId, startStageCode } = body;
 
     if (!projectName || !customerId || !siteAddress) {
       return NextResponse.json({ error: "案場名稱、關聯客戶、施工地址為必填欄位" }, { status: 400 });
+    }
+    let parsedInstallDays: number | undefined;
+    if (installDays !== undefined) {
+      const parsed = parseInstallDaysInput(installDays);
+      if (!parsed.valid) {
+        return NextResponse.json({ error: "安裝天數須為大於等於 1 的整數，不可留白" }, { status: 400 });
+      }
+      parsedInstallDays = parsed.value;
     }
     if (billingDate !== undefined && billingDate !== null && billingDate !== "") {
       if (typeof billingDate !== "string" || !isValidDateOnly(billingDate.slice(0, 10))) {
@@ -82,6 +91,7 @@ export async function POST(req: NextRequest) {
       siteAddress,
       siteCondition,
       expectedDate,
+      installDays: parsedInstallDays,
       billingDate: typeof billingDate === "string" && billingDate.trim() ? billingDate.slice(0, 10) : undefined,
       unitCount: unitCount ? Number(unitCount) : undefined,
       cost: cost ? Number(cost) : undefined,
@@ -106,6 +116,14 @@ export async function PATCH(req: NextRequest) {
     const body = await req.json();
     const { id, ...data } = body;
     if (!id) return NextResponse.json({ error: "缺少 id" }, { status: 400 });
+
+    if (data.installDays !== undefined) {
+      const parsed = parseInstallDaysInput(data.installDays);
+      if (!parsed.valid) {
+        return NextResponse.json({ error: "安裝天數須為大於等於 1 的整數，不可留白" }, { status: 400 });
+      }
+      data.installDays = parsed.value;
+    }
 
     if (data.billingDate !== undefined && data.billingDate !== null && data.billingDate !== "") {
       if (typeof data.billingDate !== "string" || !isValidDateOnly(data.billingDate.slice(0, 10))) {

@@ -232,6 +232,7 @@ export const TaskService = {
     existingTask?: { id: string; projectId: string; milestoneId?: string | null; isCompleted: boolean },
     existingProject?: ProjectDetail,
     existingMilestones?: ProjectMilestoneItem[],
+    installDays?: number,
   ) {
     const taskBeforeUpdate = existingTask ?? await prisma.salesTask.findUnique({
       where: { id: taskId },
@@ -271,6 +272,7 @@ export const TaskService = {
             notes: resultNotes,
             completedDate: isDispatchTask || isDrawingConfirmTask ? getTaiwanDateString() : completedAt,
             installationDate: isDispatchTask ? completedAt : undefined,
+            installDays: isDispatchTask ? installDays : undefined,
             shippingDate: isDrawingConfirmTask ? completedAt : undefined,
           },
           combined?.milestones,

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DataService } from "@/lib/data-service";
-import { AUDIT_STAGE_CODES } from "@/lib/constants";
+import { AUDIT_STAGE_CODES, parseInstallDaysInput } from "@/lib/constants";
 import { canUserAccessProject, getUserFromRequest, isManagerRole } from "@/lib/access-control";
 import { handleApiError } from "@/lib/errors";
 
@@ -127,10 +127,18 @@ export async function PATCH(req: NextRequest) {
     }
 
     const body = await req.json();
-    const { taskId, isCompleted, resultNotes, completedAt } = body;
+    const { taskId, isCompleted, resultNotes, completedAt, installDays } = body;
 
     if (!taskId || typeof isCompleted !== "boolean") {
       return NextResponse.json({ error: "缺少 taskId 或 isCompleted 狀態" }, { status: 400 });
+    }
+    let parsedInstallDays: number | undefined;
+    if (installDays !== undefined) {
+      const parsed = parseInstallDaysInput(installDays);
+      if (!parsed.valid) {
+        return NextResponse.json({ error: "安裝天數須為大於等於 1 的整數，不可留白" }, { status: 400 });
+      }
+      parsedInstallDays = parsed.value;
     }
     if (completedAt !== undefined && completedAt !== "") {
       const parsedDate =
@@ -189,7 +197,8 @@ export async function PATCH(req: NextRequest) {
       completedAt,
       task,
       combined?.project,
-      combined?.milestones
+      combined?.milestones,
+      parsedInstallDays
     );
 
     if (!updatedTask) {

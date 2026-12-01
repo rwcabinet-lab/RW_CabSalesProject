@@ -411,8 +411,9 @@ describe("ScheduleEngine (核心時程與燈號評估引擎)", () => {
       expect(updated43?.status).toBe("COMPLETED");
       expect(updated43?.notes).toBe("工班已敲定聖誕節當日進場組裝");
       expect(updated44?.status).toBe("IN_PROGRESS");
-      // 6-1 進場安裝之進場日期 (plannedDueDate) 成功同步更新為指定日期
-      expect(updated61?.plannedDueDate).toBe("2026-12-25");
+      // 6-1 進場安裝依「進場日期 (12/25) ＋ 預設安裝天數 (5天)」設定預定完工日為 12/30
+      expect(updated61?.plannedDueDate).toBe("2026-12-30");
+      expect(updated61?.installDays).toBe(5);
     });
   });
 });

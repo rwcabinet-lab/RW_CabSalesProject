@@ -14,12 +14,15 @@ import {
   STAGE_CODE_TO_PHASE,
   STANDARD_MILESTONE_STAGE_CODES,
   extractAuditSubmittedAt,
+  extractInstallDays,
   isClosureStageCode,
   isInstallStageCode,
   isPreInstallStageCode,
   isPureSystemSkipNote,
   parseAuditSubmittedAtInput,
+  parseInstallDaysInput,
   withAuditSubmittedAtInAttachments,
+  withInstallDaysInAttachments,
 } from "../constants";
 import {
   ScheduleEngine,
@@ -78,6 +81,7 @@ function mapMilestoneRowToItem(m: MilestoneRowWithRelations): ProjectMilestoneIt
     auditSubmittedAt: AUDIT_STAGE_CODES.has(m.stageCode)
       ? extractAuditSubmittedAt(m.attachments)
       : null,
+    installDays: m.stageCode === "6-1" ? extractInstallDays(m.attachments) : null,
   };
 }
 
@@ -574,13 +578,14 @@ export const MilestoneService = {
     allMilestones: ProjectMilestoneItem[];
     newStage?: string;
     isDelayed?: boolean;
+    updatedExpectedDate?: string | null;
   }> {
     const defaultDaysConfig =
-      updates.plannedDueDate !== undefined
+      updates.plannedDueDate !== undefined || updates.installDays !== undefined
         ? await ConfigService.getMilestoneDefaultDays()
         : MILESTONE_DEFAULT_DAYS;
 
-    const { updatedRow, fullMilestones, shiftedMilestoneUpdates } = await prisma.$transaction(
+    const { updatedRow, fullMilestones, shiftedMilestoneUpdates, updatedExpectedDate } = await prisma.$transaction(
       async (tx) => {
         await lockProjectInTx(tx, projectId);
         const currentFullMilestones = await fetchMilestonesInTx(tx, projectId, existingMilestones);
@@ -619,6 +624,17 @@ export const MilestoneService = {
         if (updates.auditSubmittedAt !== undefined && !AUDIT_STAGE_CODES.has(currentMilestone.stageCode)) {
           throw new BadRequestError("僅需審核項目可設定實際提交審核時間");
         }
+        if (updates.installDays !== undefined && currentMilestone.stageCode !== "6-1") {
+          throw new BadRequestError("僅「進場安裝」項目可設定安裝天數");
+        }
+        let parsedInstallDays: number | undefined;
+        if (updates.installDays !== undefined) {
+          const parsed = parseInstallDaysInput(updates.installDays);
+          if (!parsed.valid) {
+            throw new BadRequestError("安裝天數須為大於等於 1 的整數，不可留白");
+          }
+          parsedInstallDays = parsed.value;
+        }
         let nextAuditAttachments: string | null | undefined = updates.attachments;
         if (updates.auditSubmittedAt !== undefined) {
           const parsedAuditAt = parseAuditSubmittedAtInput(updates.auditSubmittedAt);
@@ -631,9 +647,49 @@ export const MilestoneService = {
           );
         }
 
+        // 計算連鎖平移天數
+        const oldDueStr = currentMilestone.plannedDueDate
+          ? typeof currentMilestone.plannedDueDate === "string"
+            ? currentMilestone.plannedDueDate.slice(0, 10)
+            : currentMilestone.plannedDueDate.toISOString().slice(0, 10)
+          : null;
+
+        let effectivePlannedDueDateInput = updates.plannedDueDate;
+        let syncedExpectedDateStr: string | null | undefined = undefined;
+        let effectiveInstallDaysFor61: number | undefined;
+
+        if (currentMilestone.stageCode === "6-1" && (updates.plannedDueDate !== undefined || parsedInstallDays !== undefined)) {
+          const projectRow = typeof (tx as unknown as { project?: { findUnique?: unknown } }).project?.findUnique === "function"
+            ? await tx.project.findUnique({ where: { id: projectId }, select: { expectedDate: true } })
+            : await prisma.project.findUnique({ where: { id: projectId }, select: { expectedDate: true } });
+          const oldExpectedStr = projectRow?.expectedDate
+            ? dateOnlyValue(projectRow.expectedDate)
+            : oldDueStr;
+          const nextExpectedStr =
+            updates.plannedDueDate !== undefined
+              ? (updates.plannedDueDate ? updates.plannedDueDate.slice(0, 10) : null)
+              : oldExpectedStr;
+          syncedExpectedDateStr = nextExpectedStr;
+
+          const existingDays = extractInstallDays((currentMilestone as { attachments?: string | null }).attachments);
+          effectiveInstallDaysFor61 =
+            parsedInstallDays ??
+            existingDays ??
+            (Number(defaultDaysConfig["6-1"]) || MILESTONE_DEFAULT_DAYS["6-1"] || 5);
+
+          nextAuditAttachments = withInstallDaysInAttachments(
+            nextAuditAttachments ?? (currentMilestone as { attachments?: string | null }).attachments,
+            effectiveInstallDaysFor61,
+          );
+
+          effectivePlannedDueDateInput = nextExpectedStr
+            ? addDaysToDateStr(nextExpectedStr, effectiveInstallDaysFor61)
+            : null;
+        }
+
         let targetStatus = updates.status;
-        if (targetStatus === undefined && updates.plannedDueDate !== undefined) {
-          const newDue = updates.plannedDueDate ? updates.plannedDueDate.slice(0, 10) : null;
+        if (targetStatus === undefined && effectivePlannedDueDateInput !== undefined) {
+          const newDue = effectivePlannedDueDateInput ? effectivePlannedDueDateInput.slice(0, 10) : null;
           const today = getTaiwanDateString();
           if (currentMilestone.status === MilestoneStatus.OVERDUE) {
             if (!newDue || newDue >= today) {
@@ -646,13 +702,7 @@ export const MilestoneService = {
           }
         }
 
-        // 計算連鎖平移天數
-        const oldDueStr = currentMilestone.plannedDueDate
-          ? typeof currentMilestone.plannedDueDate === "string"
-            ? currentMilestone.plannedDueDate.slice(0, 10)
-            : currentMilestone.plannedDueDate.toISOString().slice(0, 10)
-          : null;
-        const newDueStr = updates.plannedDueDate ? updates.plannedDueDate.slice(0, 10) : null;
+        const newDueStr = effectivePlannedDueDateInput ? effectivePlannedDueDateInput.slice(0, 10) : null;
 
         let diffDays = 0;
         const isClosureSource = isClosureStageCode(currentMilestone.stageCode);
@@ -666,16 +716,17 @@ export const MilestoneService = {
 
         // 找出後續需平移或聯動推算的未完成里程碑（前段 1-1~5-2 與安裝段 6-1~6-5 互不越界，立帳階段不參與）
         const pendingShiftedUpdates: { id: string; newDateStr: string | null }[] = [];
-        if (currentMilestone.stageCode === "6-1" && updates.plannedDueDate !== undefined) {
+        if (currentMilestone.stageCode === "6-1" && effectivePlannedDueDateInput !== undefined) {
           const shouldSyncInstallChildren =
-            updates.plannedDueDate === null ||
+            effectivePlannedDueDateInput === null ||
             oldDueStr === null ||
             cascadeShift;
           if (shouldSyncInstallChildren) {
             const derived = ScheduleEngine.applyInstallDateToMilestones(
               currentFullMilestones,
-              newDueStr,
+              syncedExpectedDateStr ?? null,
               defaultDaysConfig,
+              effectiveInstallDaysFor61,
             );
             for (const m of derived) {
               if (m.id === milestoneId || !isInstallStageCode(m.stageCode) || m.status === MilestoneStatus.COMPLETED) {
@@ -750,7 +801,7 @@ export const MilestoneService = {
         const milestone = await tx.projectMilestone.update({
           where: { id: milestoneId, projectId },
           data: {
-            plannedDueDate: updates.plannedDueDate ? new Date(updates.plannedDueDate) : updates.plannedDueDate === null ? null : undefined,
+            plannedDueDate: effectivePlannedDueDateInput ? new Date(effectivePlannedDueDateInput) : effectivePlannedDueDateInput === null ? null : undefined,
             actualDueDate: updates.actualDueDate ? new Date(updates.actualDueDate) : updates.actualDueDate === null ? null : undefined,
             status: targetStatus,
             priority: updates.priority,
@@ -835,10 +886,10 @@ export const MilestoneService = {
           });
         }
 
-        // 雙向同步：若修改 6-1 進場安裝預定日，同步更新專案主檔 expectedDate
-        if (currentMilestone.stageCode === "6-1" && updates.plannedDueDate !== undefined) {
-          const newExpectedDate = updates.plannedDueDate
-            ? new Date(`${updates.plannedDueDate.slice(0, 10)}T00:00:00.000Z`)
+        // 雙向同步：若修改 6-1 進場安裝之進場日期，同步更新專案主檔 expectedDate（維持為開工進場日）
+        if (currentMilestone.stageCode === "6-1" && syncedExpectedDateStr !== undefined) {
+          const newExpectedDate = syncedExpectedDateStr
+            ? new Date(`${syncedExpectedDateStr.slice(0, 10)}T00:00:00.000Z`)
             : null;
           await tx.project.update({
             where: { id: projectId },
@@ -887,6 +938,7 @@ export const MilestoneService = {
           updatedRow: milestone,
           fullMilestones: currentFullMilestones,
           shiftedMilestoneUpdates: pendingShiftedUpdates,
+          updatedExpectedDate: syncedExpectedDateStr,
         };
       },
       { maxWait: 10000, timeout: 25000 }
@@ -908,6 +960,7 @@ export const MilestoneService = {
           auditSubmittedAt: AUDIT_STAGE_CODES.has(m.stageCode)
             ? extractAuditSubmittedAt(updatedRow.attachments)
             : null,
+          installDays: m.stageCode === "6-1" ? extractInstallDays(updatedRow.attachments) : null,
         };
       }
       if (shiftedDateMap.has(m.id)) {
@@ -942,6 +995,7 @@ export const MilestoneService = {
       allMilestones: settled.milestones,
       newStage: settled.transitioned ? settled.newCurrentStage : undefined,
       isDelayed: settled.isDelayed,
+      updatedExpectedDate,
     };
   },
 
@@ -953,6 +1007,7 @@ export const MilestoneService = {
       attachments?: string;
       completedDate?: string;
       installationDate?: string;
+      installDays?: number;
       shippingDate?: string;
       skip?: boolean;
     },

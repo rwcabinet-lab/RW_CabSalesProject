@@ -7,6 +7,7 @@ export interface ProjectFormData {
   siteAddress: string;
   siteCondition: string;
   expectedDate: string;
+  installDays: string;
   billingDate: string;
   unitCount: string;
   cost: string;
@@ -26,6 +27,7 @@ export type AddPhaseProjectTarget = {
   id: string;
   projectName: string;
   expectedDate?: string | null;
+  installDays?: number | null;
   billingDate?: string | null;
   salesRepId?: string | null;
   quoteAmount?: number | null;
@@ -108,6 +110,7 @@ const initialProjectForm: ProjectFormData = {
   siteAddress: "",
   siteCondition: "",
   expectedDate: "",
+  installDays: "",
   billingDate: "",
   unitCount: "",
   cost: "",
@@ -276,6 +279,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
           siteAddress: p.siteAddress,
           siteCondition: p.siteCondition,
           expectedDate: p.expectedDate ? p.expectedDate.slice(0, 10) : "",
+          installDays: p.installDays != null ? String(p.installDays) : "",
           billingDate: p.billingDate ? p.billingDate.slice(0, 10) : "",
           unitCount: p.unitCount?.toString() || "",
           cost: p.cost != null ? String(Math.round(Number(p.cost))) : "",

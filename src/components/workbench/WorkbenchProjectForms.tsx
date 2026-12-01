@@ -5,11 +5,13 @@ import { X, Edit3 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { toast } from "@/stores/useToastStore";
-import { QUERY_KEYS, useCustomerTypeStartStagesQuery } from "@/hooks/useQueries";
+import { QUERY_KEYS, useCustomerTypeStartStagesQuery, useMilestoneDefaultDaysQuery } from "@/hooks/useQueries";
 import {
   CUSTOMER_TYPE_LABELS,
   CUSTOMER_TYPE_START_STAGE_CODES,
+  MILESTONE_DEFAULT_DAYS,
   MILESTONE_STAGE_LABELS,
+  parseInstallDaysInput,
 } from "@/lib/constants";
 import { CustomerSearchSelect } from "@/components/workbench/CustomerSearchSelect";
 import type { CustomerDTO, UserDTO, WorkbenchDashboardDTO } from "@/types/dto";
@@ -35,6 +37,9 @@ export function WorkbenchAddProjectPanel({
 
   const [saving, setSaving] = useState(false);
   const { data: customerTypeStages } = useCustomerTypeStartStagesQuery();
+  const { data: stageDays } = useMilestoneDefaultDaysQuery();
+  const defaultInstallDays = String(stageDays?.["6-1"] ?? MILESTONE_DEFAULT_DAYS["6-1"] ?? 5);
+  const effectiveInstallDaysValue = newProjectData.installDays || defaultInstallDays;
   const selectedCust = customers.find((c) => c.id === newProjectData.customerId);
   const effectiveStartCode = selectedCust
     ? customerTypeStages?.[selectedCust.customerType] ||
@@ -46,10 +51,16 @@ export function WorkbenchAddProjectPanel({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newProjectData.projectName || !newProjectData.customerId || !newProjectData.siteAddress) return;
+    const parsedDays = parseInstallDaysInput(effectiveInstallDaysValue);
+    if (!parsedDays.valid) {
+      toast.error("安裝天數須為大於等於 1 的整數，不可留白");
+      return;
+    }
     setSaving(true);
     try {
       const payload = {
         ...newProjectData,
+        installDays: parsedDays.value,
         billingDate: newProjectData.billingDate || undefined,
         startStageCode: effectiveStartCode,
         unitCount: newProjectData.unitCount ? Number(newProjectData.unitCount) : undefined,
@@ -186,6 +197,18 @@ export function WorkbenchAddProjectPanel({
           />
         </label>
         <label>
+          安裝天數 *
+          <input
+            type="number"
+            min="1"
+            step="1"
+            required
+            value={newProjectData.installDays === "" ? defaultInstallDays : newProjectData.installDays}
+            onChange={(e) => setNewProjectData({ installDays: e.target.value })}
+            className="w-full border rounded p-1.5 mt-1 text-right tabular-nums"
+          />
+        </label>
+        <label>
           立帳日 <span className="text-xs text-slate-500 font-normal">（可空白，同步 7-2）</span>
           <input
             type="date"
@@ -241,10 +264,20 @@ export function WorkbenchEditProjectRow({
   const setNewProjectData = useWorkbenchStore((s) => s.setNewProjectData);
 
   const [saving, setSaving] = useState(false);
+  const { data: stageDays } = useMilestoneDefaultDaysQuery();
+  const defaultInstallDays = String(stageDays?.["6-1"] ?? MILESTONE_DEFAULT_DAYS["6-1"] ?? 5);
+  const effectiveInstallDaysValue = newProjectData.installDays || defaultInstallDays;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newProjectData.projectName || !newProjectData.customerId || !newProjectData.siteAddress) return;
+    if (!hasPhases) {
+      const parsedDays = parseInstallDaysInput(effectiveInstallDaysValue);
+      if (!parsedDays.valid) {
+        toast.error("安裝天數須為大於等於 1 的整數，不可留白");
+        return;
+      }
+    }
     setSaving(true);
     try {
       const payload = {
@@ -260,6 +293,7 @@ export function WorkbenchEditProjectRow({
               cost: newProjectData.cost ? Math.round(Number(newProjectData.cost)) : undefined,
               quoteAmount: newProjectData.quoteAmount ? Math.round(Number(newProjectData.quoteAmount)) : undefined,
               expectedDate: newProjectData.expectedDate || undefined,
+              installDays: Number(effectiveInstallDaysValue),
               ...(editingProjectBillingLocked ? {} : { billingDate: newProjectData.billingDate || null }),
             }),
       };
@@ -438,6 +472,20 @@ export function WorkbenchEditProjectRow({
                 value={newProjectData.expectedDate}
                 onChange={(e) => setNewProjectData({ expectedDate: e.target.value })}
                 className={`w-full border rounded p-1.5 mt-1 ${hasPhases ? "bg-slate-100 text-slate-500 cursor-not-allowed" : "bg-white"}`}
+              />
+            </label>
+            <label className="font-semibold text-slate-700">
+              安裝天數 {!hasPhases && "*"} {hasPhases && <span className="text-slate-400 font-normal">(各期獨立)</span>}
+              <input
+                type="number"
+                min="1"
+                step="1"
+                required={!hasPhases}
+                disabled={hasPhases}
+                value={hasPhases ? "" : (newProjectData.installDays === "" ? defaultInstallDays : newProjectData.installDays)}
+                onChange={(e) => setNewProjectData({ installDays: e.target.value })}
+                placeholder={hasPhases ? "—" : undefined}
+                className={`w-full border rounded p-1.5 mt-1 text-right tabular-nums ${hasPhases ? "bg-slate-100 text-slate-500 cursor-not-allowed" : "bg-white"}`}
               />
             </label>
             <label className="font-semibold text-slate-700">

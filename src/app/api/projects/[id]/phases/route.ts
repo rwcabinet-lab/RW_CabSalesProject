@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DataService } from "@/lib/data-service";
 import { canUserAccessProject, getUserFromRequest } from "@/lib/access-control";
+import { parseInstallDaysInput } from "@/lib/constants";
 import { handleApiError } from "@/lib/errors";
 
 export const dynamic = "force-dynamic";
@@ -59,8 +60,16 @@ export async function POST(
     }
 
     const body = await req.json();
-    const { phaseName, expectedDate, billingDate, unitCount, cost, quoteAmount, salesRepId, startStageCode } = body;
+    const { phaseName, expectedDate, installDays, billingDate, unitCount, cost, quoteAmount, salesRepId, startStageCode } = body;
 
+    let parsedInstallDays: number | undefined;
+    if (installDays !== undefined) {
+      const parsed = parseInstallDaysInput(installDays);
+      if (!parsed.valid) {
+        return NextResponse.json({ error: "安裝天數須為大於等於 1 的整數，不可留白" }, { status: 400 });
+      }
+      parsedInstallDays = parsed.value;
+    }
     if (billingDate !== undefined && billingDate !== null && billingDate !== "") {
       if (
         typeof billingDate !== "string" ||
@@ -73,6 +82,7 @@ export async function POST(
     const newPhase = await DataService.addProjectPhase(params.id, {
       phaseName: typeof phaseName === "string" ? phaseName : "",
       expectedDate: typeof expectedDate === "string" && expectedDate ? expectedDate : undefined,
+      installDays: parsedInstallDays,
       billingDate: typeof billingDate === "string" && billingDate ? billingDate.slice(0, 10) : undefined,
       unitCount: unitCount ? Number(unitCount) : undefined,
       cost: cost ? Number(cost) : undefined,

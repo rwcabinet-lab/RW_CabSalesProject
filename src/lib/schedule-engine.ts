@@ -4,6 +4,8 @@ import {
   MILESTONE_STAGE_LABELS,
   MILESTONE_DEFAULT_DAYS,
   STAGE_CODE_TO_PHASE,
+  extractInstallDays,
+  withInstallDaysInAttachments,
   isClosureStageCode,
   isInstallStageCode,
   isPreInstallStageCode,
@@ -392,12 +394,15 @@ export const ScheduleEngine = {
   },
 
   /**
-   * 依 6-1 進場安裝日期推算（或清空）6-2 ~ 6-5 未完成里程碑之預定完成日
+   * 依 6-1 進場安裝日期與安裝天數推算（或清空）6-1 預定完工日及 6-2 ~ 6-5 未完成里程碑之預定完成日
+   * - 若有指定 installDaysOverride 或 6-1 已設定 installDays，則 6-1 預定完成日 ＝ 進場日期 ＋ 安裝天數
+   * - 若為未設定過安裝天數之既有舊案（兩者皆無），維持以進場日期本身作為基準（相容舊案）
    */
   applyInstallDateToMilestones(
     milestones: ProjectMilestoneItem[],
     installationDate: string | null,
     defaultDays: Record<string, number> = MILESTONE_DEFAULT_DAYS,
+    installDaysOverride?: number | null,
   ): ProjectMilestoneItem[] {
     const sorted = [...milestones].sort((a, b) => a.stageOrder - b.stageOrder);
     const installIndex = sorted.findIndex((m) => m.stageCode === "6-1");
@@ -407,12 +412,29 @@ export const ScheduleEngine = {
     let cursor = normalizedDate;
 
     const updatedById = new Map<string, string | null>();
+    const updatedMetaById = new Map<string, { attachments?: string | null; installDays?: number | null }>();
     for (let i = installIndex; i < sorted.length; i++) {
       const m = sorted[i];
       if (!isInstallStageCode(m.stageCode)) continue;
       if (m.stageCode === "6-1") {
+        const storedDays = m.installDays ?? extractInstallDays(m.attachments);
+        const effectiveInstallDays =
+          installDaysOverride !== undefined && installDaysOverride !== null && installDaysOverride >= 1
+            ? Math.floor(installDaysOverride)
+            : storedDays;
+        if (effectiveInstallDays !== null && effectiveInstallDays >= 1) {
+          updatedMetaById.set(m.id, {
+            attachments: withInstallDaysInAttachments(m.attachments, effectiveInstallDays),
+            installDays: effectiveInstallDays,
+          });
+        }
         if (m.status !== "COMPLETED") {
-          updatedById.set(m.id, normalizedDate);
+          const m61TargetDate =
+            normalizedDate && effectiveInstallDays !== null && effectiveInstallDays >= 1
+              ? addDaysToDateStr(normalizedDate, effectiveInstallDays)
+              : normalizedDate;
+          updatedById.set(m.id, m61TargetDate);
+          cursor = m61TargetDate;
         } else if (m.plannedDueDate) {
           cursor = m.plannedDueDate.slice(0, 10);
         }
@@ -428,9 +450,16 @@ export const ScheduleEngine = {
       }
     }
 
-    return sorted.map((m) =>
-      updatedById.has(m.id) ? { ...m, plannedDueDate: updatedById.get(m.id) ?? null } : m,
-    );
+    return sorted.map((m) => {
+      const hasDate = updatedById.has(m.id);
+      const hasMeta = updatedMetaById.has(m.id);
+      if (!hasDate && !hasMeta) return m;
+      return {
+        ...m,
+        ...(hasDate ? { plannedDueDate: updatedById.get(m.id) ?? null } : {}),
+        ...(hasMeta ? updatedMetaById.get(m.id) : {}),
+      };
+    });
   },
 
   /**
@@ -609,6 +638,7 @@ export const ScheduleEngine = {
       attachments?: string;
       completedDate?: string;
       installationDate?: string;
+      installDays?: number;
       shippingDate?: string;
       skip?: boolean;
       defaultDays?: Record<string, number>;
@@ -687,9 +717,15 @@ export const ScheduleEngine = {
       attachments: options?.attachments || sorted[targetIndex].attachments,
     };
 
-    // 2. 若為正常完成派工項目，同步設定「進場安裝」(6-1) 並推算 6-2 ~ 6-5
+    // 2. 若為正常完成派工項目，同步設定「進場安裝」(6-1) 並以「進場日期 + 安裝天數」推算 6-1 預定完工與 6-2 ~ 6-5
     if (isDispatch && !isSkip && installationDate) {
-      sorted = this.applyInstallDateToMilestones(sorted, installationDate, defaultDays);
+      const m61 = sorted.find((m) => m.stageCode === "6-1");
+      const existingInstallDays = m61 ? (m61.installDays ?? extractInstallDays(m61.attachments)) : null;
+      const effectiveInstallDays =
+        options?.installDays !== undefined && Number.isInteger(options.installDays) && options.installDays >= 1
+          ? options.installDays
+          : existingInstallDays ?? (Number(defaultDays["6-1"]) || MILESTONE_DEFAULT_DAYS["6-1"] || 5);
+      sorted = this.applyInstallDateToMilestones(sorted, installationDate, defaultDays, effectiveInstallDays);
     }
 
     // 2b. 若為推進對圖 (4-5)，強制同步設定 5-1「預定出貨」並對 5-2 執行防倒掛保護

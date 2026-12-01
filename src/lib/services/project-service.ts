@@ -17,9 +17,12 @@ import {
   STAGE_CODE_TO_PHASE,
   STANDARD_MILESTONE_STAGE_CODES,
   extractAuditSubmittedAt,
+  extractInstallDays,
   isClosureStageCode,
   isInstallStageCode,
   resolveBillingInfoFromMilestones,
+  resolveInstallDaysFromMilestones,
+  withInstallDaysInAttachments,
 } from "../constants";
 import { ScheduleEngine, STAGE_CODE_TO_PROJECT_STAGE, addDaysToDateStr } from "../schedule-engine";
 import type {
@@ -43,12 +46,17 @@ async function buildStandardMilestonesAndInitialStage(params: {
   customerType: string;
   assignedSalesRepId: string;
   expectedDate?: string | null;
+  installDays?: number;
   billingDate?: string | null;
   startStageCode?: string;
 }) {
   const defaultDays = await ConfigService.getMilestoneDefaultDays();
   const dynamicTypeStages = await ConfigService.getCustomerTypeStartStages();
   const allCodes = STANDARD_MILESTONE_STAGE_CODES;
+  const effectiveInstallDays =
+    params.installDays !== undefined && Number.isInteger(params.installDays) && params.installDays >= 1
+      ? params.installDays
+      : (Number(defaultDays["6-1"]) || MILESTONE_DEFAULT_DAYS["6-1"] || 5);
 
   // 依客戶類型或指定參數決定起始進度（方案一：自動批次略過前置進度）
   const targetStartCode =
@@ -78,11 +86,18 @@ async function buildStandardMilestonesAndInitialStage(params: {
     const actualDueDate: Date | null = null;
     let status: MilestoneStatus;
     let notes: string | null = null;
+    let attachments: string | null = null;
+
+    if (code === "6-1") {
+      attachments = withInstallDaysInAttachments(null, effectiveInstallDays);
+    }
 
     if (isSkipped) {
       status = MilestoneStatus.COMPLETED;
       plannedDueDate = isInstallStageCode(code)
-        ? (code === "6-1" && params.expectedDate ? new Date(`${params.expectedDate.slice(0, 10)}T00:00:00.000Z`) : null)
+        ? (code === "6-1" && params.expectedDate
+            ? new Date(`${addDaysToDateStr(params.expectedDate.slice(0, 10), effectiveInstallDays)}T00:00:00.000Z`)
+            : null)
         : new Date(today);
       notes = `【系統自動略過：依客戶類型（${customerTypeLabel}）跳轉】`;
     } else if (isClosureStageCode(code)) {
@@ -95,11 +110,13 @@ async function buildStandardMilestonesAndInitialStage(params: {
         plannedDueDate = null;
       }
     } else if (isInstallStageCode(code)) {
-      // 第六階段【安裝及驗收】未填寫進場日前一律空白；有填入進場日時才以 6-1 為基準推算 6-2 ~ 6-5
+      // 第六階段【安裝及驗收】未填寫進場日前一律空白；有填入進場日時，6-1 預定完工 ＝ 進場日 ＋ 安裝天數，再往後推算 6-2 ~ 6-5
       status = isActive ? MilestoneStatus.IN_PROGRESS : MilestoneStatus.PENDING;
       if (!installCursorDate) {
         plannedDueDate = null;
       } else if (code === "6-1") {
+        installCursorDate = new Date(installCursorDate);
+        installCursorDate.setUTCDate(installCursorDate.getUTCDate() + effectiveInstallDays);
         plannedDueDate = new Date(installCursorDate);
       } else {
         const days = Number(defaultDays[code]) || MILESTONE_DEFAULT_DAYS[code] || 3;
@@ -129,6 +146,7 @@ async function buildStandardMilestonesAndInitialStage(params: {
       actualDueDate,
       status,
       notes,
+      attachments,
       assignedToId: params.assignedSalesRepId,
     };
   });
@@ -176,10 +194,11 @@ async function syncInstallMilestonesByExpectedDate(
   projectId: string,
   expectedDate: string | null | undefined,
   defaultDays: Record<string, number>,
+  installDaysOverride?: number,
 ) {
   const installRows = await tx.projectMilestone.findMany({
     where: { projectId, stageCode: { in: Array.from(INSTALL_STAGE_CODES) } },
-    select: { id: true, stageCode: true, status: true, stageOrder: true, plannedDueDate: true },
+    select: { id: true, stageCode: true, status: true, stageOrder: true, plannedDueDate: true, attachments: true },
     orderBy: { stageOrder: "asc" },
   });
   if (installRows.length === 0) return;
@@ -190,17 +209,32 @@ async function syncInstallMilestonesByExpectedDate(
 
   for (const row of installRows) {
     if (row.stageCode === "6-1") {
+      const existingDays = extractInstallDays(row.attachments);
+      const effectiveInstallDays =
+        installDaysOverride !== undefined && Number.isInteger(installDaysOverride) && installDaysOverride >= 1
+          ? installDaysOverride
+          : existingDays ?? (Number(defaultDays["6-1"]) || MILESTONE_DEFAULT_DAYS["6-1"] || 5);
+      const nextAttachments = withInstallDaysInAttachments(row.attachments, effectiveInstallDays);
+
       if (row.status === MilestoneStatus.COMPLETED) {
         m61Completed = true;
         if (row.plannedDueDate) {
           cursor = row.plannedDueDate.toISOString().slice(0, 10);
         }
+        if (nextAttachments !== row.attachments) {
+          await tx.projectMilestone.update({
+            where: { id: row.id },
+            data: { attachments: nextAttachments },
+          });
+        }
         continue;
       }
-      const nextDate = baseDateStr ? new Date(`${baseDateStr}T00:00:00.000Z`) : null;
+      const nextDueStr = baseDateStr ? addDaysToDateStr(baseDateStr, effectiveInstallDays) : null;
+      cursor = nextDueStr;
+      const nextDate = nextDueStr ? new Date(`${nextDueStr}T00:00:00.000Z`) : null;
       await tx.projectMilestone.update({
         where: { id: row.id },
-        data: { plannedDueDate: nextDate },
+        data: { plannedDueDate: nextDate, attachments: nextAttachments },
       });
       if (nextDate) {
         await tx.salesTask.updateMany({
@@ -241,15 +275,15 @@ export const ProjectService = {
       include: {
         ...projectInclude,
         milestones: {
-          where: { stageCode: "7-2" },
-          select: { stageCode: true, status: true, plannedDueDate: true, actualDueDate: true },
-          take: 1,
+          where: { stageCode: { in: ["6-1", "7-2"] } },
+          select: { stageCode: true, status: true, plannedDueDate: true, actualDueDate: true, attachments: true },
         },
       },
       orderBy: { createdAt: "desc" },
     });
     return projects.map((p) => {
       const billingInfo = resolveBillingInfoFromMilestones(p.milestones);
+      const installDays = resolveInstallDaysFromMilestones(p.milestones);
       return {
         id: p.id,
         projectName: p.projectName,
@@ -268,6 +302,7 @@ export const ProjectService = {
         currentStage: p.currentStage,
         isDelayed: p.isDelayed,
         expectedDate: dateValue(p.expectedDate),
+        installDays,
         billingDate: billingInfo.billingDate ?? undefined,
         isBillingCompleted: billingInfo.isBillingCompleted,
         estimatedBudget: p.estimatedBudget != null ? Number(p.estimatedBudget) : undefined,
@@ -295,14 +330,14 @@ export const ProjectService = {
       include: {
         ...projectInclude,
         milestones: {
-          where: { stageCode: "7-2" },
-          select: { stageCode: true, status: true, plannedDueDate: true, actualDueDate: true },
-          take: 1,
+          where: { stageCode: { in: ["6-1", "7-2"] } },
+          select: { stageCode: true, status: true, plannedDueDate: true, actualDueDate: true, attachments: true },
         },
       },
     });
     if (!p) return undefined;
     const billingInfo = resolveBillingInfoFromMilestones(p.milestones);
+    const installDays = resolveInstallDaysFromMilestones(p.milestones);
     return {
       id: p.id,
       projectName: p.projectName,
@@ -321,6 +356,7 @@ export const ProjectService = {
       currentStage: p.currentStage,
       isDelayed: p.isDelayed,
       expectedDate: dateValue(p.expectedDate),
+      installDays,
       billingDate: billingInfo.billingDate ?? undefined,
       isBillingCompleted: billingInfo.isBillingCompleted,
       estimatedBudget: p.estimatedBudget != null ? Number(p.estimatedBudget) : undefined,
@@ -375,6 +411,7 @@ export const ProjectService = {
         auditSubmittedAt: AUDIT_STAGE_CODES.has(m.stageCode)
           ? extractAuditSubmittedAt(m.attachments)
           : null,
+        installDays: m.stageCode === "6-1" ? extractInstallDays(m.attachments) : null,
       };
     });
     const isSpecialStage = p.currentStage === "LOST" || p.currentStage === "WRAP_UP";
@@ -421,6 +458,7 @@ export const ProjectService = {
     }
 
     const billingInfo = resolveBillingInfoFromMilestones(evaluated.milestones);
+    const installDays = resolveInstallDaysFromMilestones(evaluated.milestones);
     const project: ProjectDetail = {
       id: p.id,
       projectName: p.projectName,
@@ -439,6 +477,7 @@ export const ProjectService = {
       currentStage: effectiveCurrentStage,
       isDelayed: correctIsDelayed,
       expectedDate: dateValue(p.expectedDate),
+      installDays,
       billingDate: billingInfo.billingDate ?? undefined,
       isBillingCompleted: billingInfo.isBillingCompleted,
       estimatedBudget: p.estimatedBudget != null ? Number(p.estimatedBudget) : undefined,
@@ -458,6 +497,7 @@ export const ProjectService = {
     siteAddress: string;
     siteCondition?: string;
     expectedDate?: string;
+    installDays?: number;
     billingDate?: string;
     unitCount?: number;
     cost?: number;
@@ -490,6 +530,7 @@ export const ProjectService = {
         customerType: customer.customerType,
         assignedSalesRepId,
         expectedDate: data.expectedDate,
+        installDays: data.installDays,
         billingDate: data.billingDate,
         startStageCode: data.startStageCode,
       });
@@ -524,6 +565,7 @@ export const ProjectService = {
       await createInitialSalesTask(tx, p.id, finalStartCode, assignedSalesRepId);
 
       const billingInfo = resolveBillingInfoFromMilestones(milestoneRows);
+      const installDays = resolveInstallDaysFromMilestones(milestoneRows);
       return {
         id: p.id,
         projectName: p.projectName,
@@ -542,6 +584,7 @@ export const ProjectService = {
         currentStage: p.currentStage,
         isDelayed: p.isDelayed,
         expectedDate: dateValue(p.expectedDate),
+        installDays,
         billingDate: billingInfo.billingDate ?? undefined,
         isBillingCompleted: billingInfo.isBillingCompleted,
         estimatedBudget: p.estimatedBudget != null ? Number(p.estimatedBudget) : undefined,
@@ -560,6 +603,7 @@ export const ProjectService = {
     data: {
       phaseName: string;
       expectedDate?: string;
+      installDays?: number;
       billingDate?: string;
       unitCount?: number;
       cost?: number;
@@ -623,10 +667,11 @@ export const ProjectService = {
         data: { projectId: phase1.id },
       });
 
-      // 若有指定預定進場日，連動同步 phase1 的 6-1 ~ 6-5 里程碑
-      if (data.expectedDate) {
+      // 若有指定預定進場日或安裝天數，連動同步 phase1 的 6-1 ~ 6-5 里程碑
+      const phase1Expected = data.expectedDate !== undefined ? data.expectedDate : dateValue(parent.expectedDate);
+      if (data.expectedDate || data.installDays !== undefined) {
         const defaultDays = await ConfigService.getMilestoneDefaultDays();
-        await syncInstallMilestonesByExpectedDate(prisma, phase1.id, data.expectedDate, defaultDays);
+        await syncInstallMilestonesByExpectedDate(prisma, phase1.id, phase1Expected, defaultDays, data.installDays);
       }
 
       // 若有指定立帳日期且 7-2 尚未完成，連動同步 phase1 的 7-2 里程碑
@@ -703,6 +748,7 @@ export const ProjectService = {
         siteAddress: parent.siteAddress,
         siteCondition: parent.siteCondition || undefined,
         expectedDate: data.expectedDate,
+        installDays: data.installDays,
         billingDate: data.billingDate,
         unitCount: data.unitCount,
         cost: data.cost,
@@ -724,6 +770,7 @@ export const ProjectService = {
     siteAddress?: string;
     siteCondition?: string;
     expectedDate?: string;
+    installDays?: number;
     billingDate?: string | null;
     unitCount?: number | null;
     cost?: number | null;
@@ -790,6 +837,7 @@ export const ProjectService = {
           customerType: existing.customer.customerType,
           assignedSalesRepId,
           expectedDate: newExpectedStr,
+          installDays: data.installDays,
           billingDate: data.billingDate ?? undefined,
         })
       : null;
@@ -800,7 +848,7 @@ export const ProjectService = {
     }
 
     const defaultDaysForInstall =
-      !rebuiltMilestones && expectedDateChanged
+      !rebuiltMilestones && (expectedDateChanged || data.installDays !== undefined)
         ? await ConfigService.getMilestoneDefaultDays()
         : null;
 
@@ -857,9 +905,9 @@ export const ProjectService = {
         syncedBillingDate = billingInfo.billingDate ?? undefined;
         syncedBillingCompleted = billingInfo.isBillingCompleted;
       } else {
-        // 雙向同步：若更新案件主檔之 expectedDate，同步更新未完成之 6-1 進場安裝預定日並推算 6-2 ~ 6-5
-        if (expectedDateChanged && defaultDaysForInstall) {
-          await syncInstallMilestonesByExpectedDate(tx, id, data.expectedDate, defaultDaysForInstall);
+        // 雙向同步：若更新案件主檔之 expectedDate 或 installDays，同步更新未完成之 6-1 進場安裝預定完工日並推算 6-2 ~ 6-5
+        if ((expectedDateChanged || data.installDays !== undefined) && defaultDaysForInstall) {
+          await syncInstallMilestonesByExpectedDate(tx, id, newExpectedStr, defaultDaysForInstall, data.installDays);
         }
 
         // 雙向同步：同步 7-2 立帳里程碑（未完成時可更新預定立帳日；已完成則鎖定依實際完成日為準）
@@ -899,6 +947,12 @@ export const ProjectService = {
         }
       }
 
+        const m61Row = await tx.projectMilestone.findFirst({
+          where: { projectId: id, stageCode: "6-1" },
+          select: { attachments: true },
+        });
+        const syncedInstallDays = extractInstallDays(m61Row?.attachments);
+
       return {
         id: p.id,
         projectName: p.projectName,
@@ -917,6 +971,7 @@ export const ProjectService = {
         currentStage: p.currentStage,
         isDelayed: p.isDelayed,
         expectedDate: dateValue(p.expectedDate),
+        installDays: syncedInstallDays,
         billingDate: syncedBillingDate,
         isBillingCompleted: syncedBillingCompleted,
         estimatedBudget: p.estimatedBudget != null ? Number(p.estimatedBudget) : undefined,
