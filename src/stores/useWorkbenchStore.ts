@@ -23,6 +23,22 @@ export interface TaskFormData {
   priority: string;
 }
 
+export type EditableProjectTarget = {
+  id: string;
+  projectName: string;
+  customerId?: string;
+  siteAddress?: string;
+  siteCondition?: string;
+  expectedDate?: string | null;
+  installDays?: number | null;
+  billingDate?: string | null;
+  isBillingCompleted?: boolean;
+  unitCount?: number;
+  cost?: number;
+  quoteAmount?: number;
+  salesRepId?: string | null;
+};
+
 export type AddPhaseProjectTarget = {
   id: string;
   projectName: string;
@@ -82,7 +98,7 @@ interface WorkbenchState {
   setEditingProjectId: (id: string | null) => void;
   setNewProjectData: (data: Partial<ProjectFormData> | ((prev: ProjectFormData) => ProjectFormData)) => void;
   openAddProject: (defaultCustomerId?: string, defaultSalesRepId?: string) => void;
-  openEditProject: (project: WorkbenchProjectDTO) => void;
+  openEditProject: (project: EditableProjectTarget) => void;
   closeEditProject: () => void;
 
   setShowTaskModal: (show: boolean) => void;
@@ -275,9 +291,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
         editingProjectBillingLocked: Boolean(p.isBillingCompleted),
         newProjectData: {
           projectName: p.projectName,
-          customerId: p.customerId,
-          siteAddress: p.siteAddress,
-          siteCondition: p.siteCondition,
+          customerId: p.customerId || "",
+          siteAddress: p.siteAddress || "",
+          siteCondition: p.siteCondition || "",
           expectedDate: p.expectedDate ? p.expectedDate.slice(0, 10) : "",
           installDays: p.installDays != null ? String(p.installDays) : "",
           billingDate: p.billingDate ? p.billingDate.slice(0, 10) : "",

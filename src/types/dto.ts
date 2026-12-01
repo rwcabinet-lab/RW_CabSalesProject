@@ -337,7 +337,9 @@ export interface StageBottleneckDTO {
 export interface ManagerProjectOverviewDTO {
   id: string;
   projectName: string;
+  customerId?: string;
   siteAddress?: string;
+  siteCondition?: string;
   customerName: string;
   customerType: string;
   defaultDiscount?: number;

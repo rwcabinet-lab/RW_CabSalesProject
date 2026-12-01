@@ -134,7 +134,15 @@ export async function PATCH(req: NextRequest) {
       data.billingDate = null;
     }
 
-    const existing = await DataService.getProjectById(id, { evaluateSchedule: false });
+    const existing = await prisma.project.findUnique({
+      where: { id },
+      select: {
+        currentStage: true,
+        salesRepId: true,
+        salesAssistantId: true,
+        customer: { select: { salesRepId: true } },
+      },
+    });
     if (!existing) return NextResponse.json({ error: "找不到案場" }, { status: 404 });
     if (existing.currentStage === "LOST" && !isManager) {
       return NextResponse.json({ error: "此案場已流標，僅主管可調整資料" }, { status: 409 });
@@ -144,7 +152,7 @@ export async function PATCH(req: NextRequest) {
       const canEdit =
         existing.salesRepId === user.id ||
         existing.salesAssistantId === user.id ||
-        existing.customerSalesRepId === user.id;
+        existing.customer.salesRepId === user.id;
       if (!canEdit) {
         return NextResponse.json({ error: "僅主管或負責業務/業助可修改此案場資料" }, { status: 403 });
       }

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DataService } from "@/lib/data-service";
 import { ScheduleEngine } from "@/lib/schedule-engine";
-import { MILESTONE_STAGE_LABELS, resolveBillingInfoFromMilestones } from "@/lib/constants";
+import { MILESTONE_STAGE_LABELS, resolveBillingInfoFromMilestones, resolveInstallDaysFromMilestones } from "@/lib/constants";
 import { getUserFromRequest } from "@/lib/access-control";
 import { handleApiError } from "@/lib/errors";
 import { computeSalesWorkload } from "@/lib/manager-workload";
@@ -171,7 +171,9 @@ export async function GET(req: NextRequest) {
       return {
         id: p.id,
         projectName: p.projectName,
+        customerId: p.customerId,
         siteAddress: p.siteAddress,
+        siteCondition: p.siteCondition || "",
         customerName: p.customerName,
         customerType: p.customerType,
         defaultDiscount: p.defaultDiscount,
@@ -187,6 +189,7 @@ export async function GET(req: NextRequest) {
           ? { color: "GRAY" as const, label: "流標", daysDiff: 0 }
           : trafficLight,
         expectedDate: p.expectedDate || "",
+        installDays: p.installDays ?? resolveInstallDaysFromMilestones(milestones) ?? null,
         billingDate: billingInfo.billingDate || "",
         isBillingCompleted: billingInfo.isBillingCompleted,
         unitCount: p.unitCount,

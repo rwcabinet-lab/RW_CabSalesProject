@@ -16,6 +16,7 @@ import type { ApiResponse, AssignableUserDTO, ColumnItemDTO, ManagerDashboardDTO
 import {
   useManagerDashboardQuery,
   useUsersQuery,
+  useCustomersQuery,
   useSessionQuery,
   useColumnConfigQuery,
   QUERY_KEYS,
@@ -29,6 +30,7 @@ import { compareManagerOverviewProjects } from "@/lib/sort-utils";
 import { usePinnedProjects, sortProjectsWithPins } from "@/hooks/usePinnedProjects";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { WorkbenchAddPhaseModal } from "@/components/workbench/WorkbenchModals";
+import { WorkbenchEditProjectRow } from "@/components/workbench/WorkbenchProjectForms";
 
 const todayDate = () => getTaiwanDateString();
 
@@ -54,6 +56,8 @@ export default function ManagerDashboardPage() {
   const queryClient = useQueryClient();
   const projectToAddPhase = useWorkbenchStore((s) => s.projectToAddPhase);
   const setProjectToAddPhase = useWorkbenchStore((s) => s.setProjectToAddPhase);
+  const editingProjectId = useWorkbenchStore((s) => s.editingProjectId);
+  const openEditProject = useWorkbenchStore((s) => s.openEditProject);
   const currencyUnit = useCurrencyStore((s) => s.currencyUnit);
 
   // 案場總覽過濾條件 (由 useManagerStore 全域持久化管理，切換頁面不重置)
@@ -127,6 +131,7 @@ export default function ManagerDashboardPage() {
     error: dashboardError,
   } = useManagerDashboardQuery();
   const { data: users = [] } = useUsersQuery();
+  const { data: customers = [] } = useCustomersQuery();
   const { data: sessionUser } = useSessionQuery();
   const { data: columnsData = DEFAULT_PROJECT_COLUMNS } = useColumnConfigQuery();
 
@@ -759,8 +764,8 @@ export default function ManagerDashboardPage() {
                     <Fragment key={p.id}>
                     <tr
                       className={`hover:bg-slate-50 [&>td]:align-middle transition-colors ${
-                        isPinned(p.id) ? "border-l-4 border-l-amber-400 bg-amber-50/20" : ""
-                      }`}
+                        isPinned(p.id) ? "border-l-4 border-l-amber-400 bg-amber-50/20 " : ""
+                      }${editingProjectId === p.id ? "bg-emerald-50/70 ring-1 ring-emerald-500" : ""}`}
                     >
                     {visibleColumns.map((col) => {
                       switch (col.key) {
@@ -936,6 +941,13 @@ export default function ManagerDashboardPage() {
                                 </Link>
                                 <button
                                   type="button"
+                                  onClick={() => openEditProject(p)}
+                                  className="inline-flex h-7 items-center justify-center rounded bg-amber-50 border border-amber-300 px-2.5 text-xs font-bold text-amber-800 hover:bg-amber-100 hover:border-amber-400 shadow-2xs transition-colors whitespace-nowrap"
+                                >
+                                  編輯
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => setProjectToAddPhase(p)}
                                   className="inline-flex h-7 items-center justify-center rounded bg-indigo-50 border border-indigo-200 px-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 hover:border-indigo-300 transition-colors shadow-2xs whitespace-nowrap"
                                   title="新增分期（各期具備獨立 28 里程碑）"
@@ -982,12 +994,25 @@ export default function ManagerDashboardPage() {
                       </div>
                     </td>
                   </tr>
+                  {editingProjectId === p.id && (
+                    <WorkbenchEditProjectRow
+                      projectId={p.id}
+                      projectName={p.projectName}
+                      colSpan={visibleColumns.length + 1}
+                      hasPhases={hasPhases}
+                      customers={customers}
+                      selectableUsers={assignableUsers}
+                      onInvalidate={invalidateManager}
+                    />
+                  )}
                   {hasPhases && isExpanded && p.phases?.map((phase, pIdx) => {
                     const isLast = pIdx === (p.phases?.length || 0) - 1;
                     return (
+                      <Fragment key={phase.id}>
                       <tr
-                        key={phase.id}
-                        className="bg-slate-50/70 hover:bg-slate-100/70 border-l-4 border-l-indigo-400 [&>td]:align-middle transition-colors text-slate-800"
+                        className={`hover:bg-slate-100/70 border-l-4 border-l-indigo-400 [&>td]:align-middle transition-colors text-slate-800 ${
+                          editingProjectId === phase.id ? "bg-emerald-50/70 ring-1 ring-emerald-500" : "bg-slate-50/70"
+                        }`}
                       >
                         {visibleColumns.map((col) => {
                           switch (col.key) {
@@ -1112,6 +1137,13 @@ export default function ManagerDashboardPage() {
                                       >
                                         細節
                                       </Link>
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditProject(phase)}
+                                        className="inline-flex h-7 items-center justify-center rounded bg-amber-50 border border-amber-300 px-2 text-xs font-bold text-amber-800 hover:bg-amber-100 hover:border-amber-400 shadow-2xs transition-colors whitespace-nowrap"
+                                      >
+                                        編輯
+                                      </button>
                                       {canDeletePhase && (
                                         <button
                                           type="button"
@@ -1157,6 +1189,18 @@ export default function ManagerDashboardPage() {
                           </div>
                         </td>
                       </tr>
+                      {editingProjectId === phase.id && (
+                        <WorkbenchEditProjectRow
+                          projectId={phase.id}
+                          projectName={phase.projectName}
+                          colSpan={visibleColumns.length + 1}
+                          hasPhases={false}
+                          customers={customers}
+                          selectableUsers={assignableUsers}
+                          onInvalidate={invalidateManager}
+                        />
+                      )}
+                      </Fragment>
                     );
                   })}
                   </Fragment>

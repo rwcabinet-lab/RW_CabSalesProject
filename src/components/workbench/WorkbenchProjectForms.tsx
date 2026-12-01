@@ -14,11 +14,11 @@ import {
   parseInstallDaysInput,
 } from "@/lib/constants";
 import { CustomerSearchSelect } from "@/components/workbench/CustomerSearchSelect";
-import type { CustomerDTO, UserDTO, WorkbenchDashboardDTO } from "@/types/dto";
+import type { CustomerDTO, ManagerDashboardDTO, ManagerProjectOverviewDTO, WorkbenchDashboardDTO } from "@/types/dto";
 
 interface WorkbenchProjectFormsProps {
   customers: CustomerDTO[];
-  selectableUsers: UserDTO[];
+  selectableUsers: Array<{ id: string; name: string; role: string }>;
   onInvalidate: (options?: { includeViews?: boolean }) => Promise<void>;
 }
 
@@ -322,6 +322,7 @@ export function WorkbenchEditProjectRow({
                       siteAddress: savedProject.siteAddress,
                       siteCondition: savedProject.siteCondition || "",
                       expectedDate: hasPhases ? p.expectedDate : savedProject.expectedDate ? savedProject.expectedDate.slice(0, 10) : "",
+                      installDays: hasPhases ? p.installDays : savedProject.installDays ?? p.installDays,
                       billingDate: hasPhases
                         ? p.billingDate
                         : editingProjectBillingLocked
@@ -337,6 +338,47 @@ export function WorkbenchEditProjectRow({
                     }
                   : p
               ),
+            };
+          });
+          queryClient.setQueryData<ManagerDashboardDTO>(QUERY_KEYS.managerDashboard(), (old) => {
+            if (!old) return old;
+            const patchOverviewItem = (item: ManagerProjectOverviewDTO): ManagerProjectOverviewDTO => {
+              if (item.id === projectId) {
+                return {
+                  ...item,
+                  projectName: savedProject.projectName,
+                  customerId: savedProject.customerId,
+                  customerName: savedProject.customerName,
+                  customerType: savedProject.customerType,
+                  defaultDiscount: savedProject.defaultDiscount,
+                  siteAddress: savedProject.siteAddress,
+                  siteCondition: savedProject.siteCondition || "",
+                  expectedDate: hasPhases ? item.expectedDate : savedProject.expectedDate ? savedProject.expectedDate.slice(0, 10) : "",
+                  installDays: hasPhases ? item.installDays : savedProject.installDays ?? item.installDays,
+                  billingDate: hasPhases
+                    ? item.billingDate
+                    : editingProjectBillingLocked
+                      ? item.billingDate
+                      : (savedProject.billingDate ? savedProject.billingDate.slice(0, 10) : ""),
+                  unitCount: hasPhases ? item.unitCount : savedProject.unitCount,
+                  cost: hasPhases ? item.cost : savedProject.cost,
+                  quoteAmount: hasPhases ? item.quoteAmount : savedProject.quoteAmount,
+                  totalAmount: hasPhases ? item.totalAmount : savedProject.quoteAmount ?? null,
+                  salesRepId: savedProject.salesRepId,
+                  salesRepName: savedProject.salesRepName,
+                };
+              }
+              if (item.phases?.some((ph) => ph.id === projectId)) {
+                return {
+                  ...item,
+                  phases: item.phases.map((ph) => patchOverviewItem(ph)),
+                };
+              }
+              return item;
+            };
+            return {
+              ...old,
+              allProjectsOverview: old.allProjectsOverview.map(patchOverviewItem),
             };
           });
         }
