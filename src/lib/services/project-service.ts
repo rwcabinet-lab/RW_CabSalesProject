@@ -203,9 +203,22 @@ async function syncInstallMilestonesByExpectedDate(
   });
   if (installRows.length === 0) return;
 
+  const installIds = installRows.map((r) => r.id);
+  const openTaskRows =
+    typeof (tx as unknown as { salesTask?: { findMany?: unknown } }).salesTask?.findMany === "function"
+      ? await tx.salesTask.findMany({
+          where: { milestoneId: { in: installIds }, isCompleted: false },
+          select: { milestoneId: true },
+        })
+      : undefined;
+  const openTaskMilestoneIds = Array.isArray(openTaskRows)
+    ? new Set(openTaskRows.map((t) => t.milestoneId).filter((id): id is string => Boolean(id)))
+    : null;
+
   const baseDateStr = expectedDate ? expectedDate.slice(0, 10) : null;
   let cursor = baseDateStr;
   let m61Completed = false;
+  const ops: Promise<unknown>[] = [];
 
   for (const row of installRows) {
     if (row.stageCode === "6-1") {
@@ -222,10 +235,12 @@ async function syncInstallMilestonesByExpectedDate(
           cursor = row.plannedDueDate.toISOString().slice(0, 10);
         }
         if (nextAttachments !== row.attachments) {
-          await tx.projectMilestone.update({
-            where: { id: row.id },
-            data: { attachments: nextAttachments },
-          });
+          ops.push(
+            tx.projectMilestone.update({
+              where: { id: row.id },
+              data: { attachments: nextAttachments },
+            }),
+          );
         }
         continue;
       }
@@ -236,15 +251,19 @@ async function syncInstallMilestonesByExpectedDate(
         continue;
       }
       const nextDate = nextDueStr ? new Date(`${nextDueStr}T00:00:00.000Z`) : null;
-      await tx.projectMilestone.update({
-        where: { id: row.id },
-        data: { plannedDueDate: nextDate, attachments: nextAttachments },
-      });
-      if (nextDate && currentDueStr !== nextDueStr) {
-        await tx.salesTask.updateMany({
-          where: { milestoneId: row.id, isCompleted: false },
-          data: { dueDatetime: nextDate },
-        });
+      ops.push(
+        tx.projectMilestone.update({
+          where: { id: row.id },
+          data: { plannedDueDate: nextDate, attachments: nextAttachments },
+        }),
+      );
+      if (nextDate && currentDueStr !== nextDueStr && (!openTaskMilestoneIds || openTaskMilestoneIds.has(row.id))) {
+        ops.push(
+          tx.salesTask.updateMany({
+            where: { milestoneId: row.id, isCompleted: false },
+            data: { dueDatetime: nextDate },
+          }),
+        );
       }
       continue;
     }
@@ -254,24 +273,36 @@ async function syncInstallMilestonesByExpectedDate(
     const currentDueStr = row.plannedDueDate ? row.plannedDueDate.toISOString().slice(0, 10) : null;
     if (!cursor) {
       if (currentDueStr === null) continue;
-      await tx.projectMilestone.update({
-        where: { id: row.id },
-        data: { plannedDueDate: null },
-      });
+      ops.push(
+        tx.projectMilestone.update({
+          where: { id: row.id },
+          data: { plannedDueDate: null },
+        }),
+      );
     } else {
       const days = Number(defaultDays[row.stageCode]) || MILESTONE_DEFAULT_DAYS[row.stageCode as MilestoneStageCode] || 3;
       cursor = addDaysToDateStr(cursor, days);
       if (currentDueStr === cursor) continue;
       const nextDate = new Date(`${cursor}T00:00:00.000Z`);
-      await tx.projectMilestone.update({
-        where: { id: row.id },
-        data: { plannedDueDate: nextDate },
-      });
-      await tx.salesTask.updateMany({
-        where: { milestoneId: row.id, isCompleted: false },
-        data: { dueDatetime: nextDate },
-      });
+      ops.push(
+        tx.projectMilestone.update({
+          where: { id: row.id },
+          data: { plannedDueDate: nextDate },
+        }),
+      );
+      if (!openTaskMilestoneIds || openTaskMilestoneIds.has(row.id)) {
+        ops.push(
+          tx.salesTask.updateMany({
+            where: { milestoneId: row.id, isCompleted: false },
+            data: { dueDatetime: nextDate },
+          }),
+        );
+      }
     }
+  }
+
+  if (ops.length > 0) {
+    await Promise.all(ops);
   }
 }
 

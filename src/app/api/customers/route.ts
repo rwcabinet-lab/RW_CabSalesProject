@@ -51,32 +51,33 @@ export async function POST(req: NextRequest) {
     const trimmedTaxId = typeof taxId === "string" ? taxId.trim() : "";
     const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
 
-    // 1. 統一編號重複檢查
-    if (trimmedTaxId) {
-      const existingByTaxId = await prisma.customer.findFirst({
-        where: { taxId: trimmedTaxId },
-        select: { id: true, name: true },
-      });
-      if (existingByTaxId) {
-        return NextResponse.json(
-          { error: `統一編號重複：已存在相同統編之客戶「${existingByTaxId.name}」` },
-          { status: 400 }
-        );
-      }
+    const [existingByTaxId, existingByPhone] = await Promise.all([
+      trimmedTaxId
+        ? prisma.customer.findFirst({
+            where: { taxId: trimmedTaxId },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve(null),
+      trimmedPhone
+        ? prisma.customer.findFirst({
+            where: { phone: trimmedPhone },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    if (existingByTaxId) {
+      return NextResponse.json(
+        { error: `統一編號重複：已存在相同統編之客戶「${existingByTaxId.name}」` },
+        { status: 400 }
+      );
     }
 
-    // 2. 客戶電話重複檢查
-    if (trimmedPhone) {
-      const existingByPhone = await prisma.customer.findFirst({
-        where: { phone: trimmedPhone },
-        select: { id: true, name: true },
-      });
-      if (existingByPhone) {
-        return NextResponse.json(
-          { error: `客戶電話重複：已存在相同電話之客戶「${existingByPhone.name}」` },
-          { status: 400 }
-        );
-      }
+    if (existingByPhone) {
+      return NextResponse.json(
+        { error: `客戶電話重複：已存在相同電話之客戶「${existingByPhone.name}」` },
+        { status: 400 }
+      );
     }
 
     const newCustomer = await DataService.addCustomer({
@@ -107,11 +108,28 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "請填寫必要欄位" }, { status: 400 });
     }
 
+    const trimmedTaxId = typeof taxId === "string" ? taxId.trim() : "";
+    const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
+
     const isManager = ["ADMIN", "LEVEL_MANAGER", "SALES_MANAGER"].includes(user.role);
-    const currentCustomer = await prisma.customer.findUnique({
-      where: { id },
-      select: { salesRepId: true, defaultDiscount: true },
-    });
+    const [currentCustomer, existingByTaxId, existingByPhone] = await Promise.all([
+      prisma.customer.findUnique({
+        where: { id },
+        select: { salesRepId: true, defaultDiscount: true },
+      }),
+      trimmedTaxId
+        ? prisma.customer.findFirst({
+            where: { taxId: trimmedTaxId, id: { not: id } },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve(null),
+      trimmedPhone
+        ? prisma.customer.findFirst({
+            where: { phone: trimmedPhone, id: { not: id } },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve(null),
+    ]);
     if (!currentCustomer) {
       return NextResponse.json({ error: "找不到該客戶" }, { status: 404 });
     }
@@ -124,35 +142,18 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "僅主管有權調整客戶預設折數" }, { status: 403 });
     }
 
-    const trimmedTaxId = typeof taxId === "string" ? taxId.trim() : "";
-    const trimmedPhone = typeof phone === "string" ? phone.trim() : "";
-
-    // 1. 統一編號重複檢查 (排除自身)
-    if (trimmedTaxId) {
-      const existingByTaxId = await prisma.customer.findFirst({
-        where: { taxId: trimmedTaxId, id: { not: id } },
-        select: { id: true, name: true },
-      });
-      if (existingByTaxId) {
-        return NextResponse.json(
-          { error: `統一編號重複：已存在相同統編之客戶「${existingByTaxId.name}」` },
-          { status: 400 }
-        );
-      }
+    if (existingByTaxId) {
+      return NextResponse.json(
+        { error: `統一編號重複：已存在相同統編之客戶「${existingByTaxId.name}」` },
+        { status: 400 }
+      );
     }
 
-    // 2. 客戶電話重複檢查 (排除自身)
-    if (trimmedPhone) {
-      const existingByPhone = await prisma.customer.findFirst({
-        where: { phone: trimmedPhone, id: { not: id } },
-        select: { id: true, name: true },
-      });
-      if (existingByPhone) {
-        return NextResponse.json(
-          { error: `客戶電話重複：已存在相同電話之客戶「${existingByPhone.name}」` },
-          { status: 400 }
-        );
-      }
+    if (existingByPhone) {
+      return NextResponse.json(
+        { error: `客戶電話重複：已存在相同電話之客戶「${existingByPhone.name}」` },
+        { status: 400 }
+      );
     }
     const customer = await DataService.updateCustomer(id, {
       name, customerType, taxId: taxId || undefined, phone, address: address || undefined,

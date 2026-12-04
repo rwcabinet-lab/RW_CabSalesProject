@@ -165,16 +165,29 @@ export async function PATCH(req: NextRequest) {
       isManagerRole(user.role) ||
       task.assignedToId === user.id ||
       task.assignedById === user.id;
-    if (!isDirectParticipant) {
-      const access = await canUserAccessProject(user, task.projectId);
-      if (!access.allowed) {
-        return NextResponse.json({ error: "您無權變更此待辦任務狀態" }, { status: 403 });
-      }
-    }
 
     let combined: Awaited<ReturnType<typeof DataService.getProjectWithMilestones>>;
     if (isCompleted && task.milestoneId) {
       combined = await DataService.getProjectWithMilestones(task.projectId);
+    }
+
+    if (!isDirectParticipant) {
+      const allowedViaCombined = Boolean(
+        combined &&
+        (combined.project.salesRepId === user.id ||
+          combined.project.salesAssistantId === user.id ||
+          combined.project.customerSalesRepId === user.id ||
+          combined.milestones.some((m) => m.assignedToId === user.id)),
+      );
+      if (!allowedViaCombined) {
+        const access = await canUserAccessProject(user, task.projectId);
+        if (!access.allowed) {
+          return NextResponse.json({ error: "您無權變更此待辦任務狀態" }, { status: 403 });
+        }
+      }
+    }
+
+    if (isCompleted && task.milestoneId) {
       const targetMs = combined?.milestones.find((m) => m.id === task.milestoneId);
       const stageCode = targetMs?.stageCode ?? null;
       if (stageCode && AUDIT_STAGE_CODES.has(stageCode)) {
