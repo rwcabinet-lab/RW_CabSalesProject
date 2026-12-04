@@ -356,7 +356,7 @@ describe("改版資訊功能測試 (Changelog Feature Tests)", () => {
         method: "POST",
         body: JSON.stringify({
           version: "v2.0.0",
-          date: "2026-12-01",
+          date: "2026-12-31",
           title: "全站次世代架構升級",
           category: "FEAT",
           details: ["第一項更新", "第二項更新"],
