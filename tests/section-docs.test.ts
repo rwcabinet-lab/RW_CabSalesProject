@@ -147,7 +147,7 @@ describe("Section Documentation System (各頁面區塊專用說明文件系統)
     );
 
     // 導覽列與案場詳情連結使用最新模組標準名稱
-    expect(navbarSource).toContain('label: "客戶資料管理"');
+    expect(navbarSource).toContain('label: "客戶管理"');
     expect(navbarSource).not.toContain("客戶主檔");
     expect(milestonesSource).toContain("返回案場筆記");
     expect(milestonesSource).not.toContain("返回工作台");

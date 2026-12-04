@@ -247,7 +247,7 @@ export default function CustomersPage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2.5">
             <Users className="w-7 h-7 text-blue-600" />
-            <span>客戶資料管理</span>
+            <span>客戶管理</span>
             <SectionHelpButton sectionId="customers-management" />
           </h1>
         </div>

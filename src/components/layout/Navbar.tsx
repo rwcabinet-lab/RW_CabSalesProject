@@ -23,7 +23,7 @@ const navItems = [
   { key: "workbench", href: "/dashboard/workbench", label: "案場筆記", icon: LayoutDashboard },
   { key: "manager", href: "/dashboard/manager", label: "主管總控", icon: BarChart3 },
   { key: "views", href: "/views", label: "視覺時程", icon: HardHat },
-  { key: "customers", href: "/customers", label: "客戶資料管理", icon: Users },
+  { key: "customers", href: "/customers", label: "客戶管理", icon: Users },
   { key: "admin", href: "/admin", label: "管理設定", icon: Settings },
 ] as const;
 
