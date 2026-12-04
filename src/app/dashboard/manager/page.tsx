@@ -823,7 +823,14 @@ export default function ManagerDashboardPage() {
                                 </button>
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center gap-1.5 flex-wrap">
-                                    <span className="text-slate-900">{p.projectName}</span>
+                                    <Link
+                                      href={`/projects/${p.id}/milestones`}
+                                      prefetch={true}
+                                      className="text-slate-900 hover:text-blue-600 hover:underline transition-colors"
+                                      title="點擊查看案件明細與里程碑進度"
+                                    >
+                                      {p.projectName}
+                                    </Link>
                                     {hasPhases && (
                                       <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200 shadow-2xs">
                                         <Layers className="w-2.5 h-2.5 inline" /> 共 {p.phases?.length} 期
@@ -932,17 +939,10 @@ export default function ManagerDashboardPage() {
                           return (
                             <td key={col.key} className="p-3 text-center align-middle whitespace-nowrap">
                               <div className="flex items-center justify-center gap-1.5">
-                                <Link
-                                  href={`/projects/${p.id}/milestones`}
-                                  prefetch={true}
-                                  className="inline-flex h-7 items-center justify-center rounded bg-slate-50 border border-slate-300 px-2.5 text-xs font-bold text-slate-700 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 shadow-2xs transition-colors whitespace-nowrap"
-                                >
-                                  細節
-                                </Link>
                                 <button
                                   type="button"
                                   onClick={() => openEditProject(p)}
-                                  className="inline-flex h-7 items-center justify-center rounded bg-amber-50 border border-amber-300 px-2 text-xs font-bold text-amber-800 hover:bg-amber-100 hover:border-amber-400 shadow-2xs transition-colors whitespace-nowrap"
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded bg-amber-50 border border-amber-300 text-xs font-bold text-amber-800 hover:bg-amber-100 hover:border-amber-400 shadow-2xs transition-colors whitespace-nowrap"
                                   title="編輯"
                                   aria-label="編輯案件"
                                 >
@@ -951,7 +951,7 @@ export default function ManagerDashboardPage() {
                                 <button
                                   type="button"
                                   onClick={() => setProjectToAddPhase(p)}
-                                  className="inline-flex h-7 items-center justify-center rounded bg-indigo-50 border border-indigo-200 px-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 hover:border-indigo-300 transition-colors shadow-2xs whitespace-nowrap"
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded bg-indigo-50 border border-indigo-200 text-xs font-bold text-indigo-700 hover:bg-indigo-100 hover:border-indigo-300 transition-colors shadow-2xs whitespace-nowrap"
                                   title="新增分期（各期具備獨立 28 里程碑）"
                                   aria-label="新增分期"
                                 >
@@ -962,7 +962,7 @@ export default function ManagerDashboardPage() {
                                     type="button"
                                     onClick={() => void handleDeleteProject(p)}
                                     disabled={deletingProjectId !== null}
-                                    className="inline-flex h-7 items-center justify-center rounded bg-red-50 border border-red-200 px-2 text-xs font-bold text-red-700 hover:bg-red-100 hover:border-red-300 shadow-2xs transition-colors whitespace-nowrap"
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded bg-red-50 border border-red-200 text-xs font-bold text-red-700 hover:bg-red-100 hover:border-red-300 shadow-2xs transition-colors whitespace-nowrap"
                                     title="刪除"
                                     aria-label="刪除案件"
                                   >
@@ -989,7 +989,7 @@ export default function ManagerDashboardPage() {
                             priority: "MEDIUM",
                             dueDate: todayDate(),
                           })}
-                          className="inline-flex h-7 items-center justify-center rounded border border-blue-700 bg-blue-600 px-2.5 text-xs font-bold text-white shadow-xs hover:bg-blue-700 transition-colors whitespace-nowrap"
+                          className="inline-flex h-7 items-center justify-center rounded border border-blue-600 bg-blue-600 px-2.5 text-xs font-bold text-white shadow-xs hover:bg-blue-700 transition-colors whitespace-nowrap"
                         >
                           指派任務
                         </button>
@@ -1041,9 +1041,14 @@ export default function ManagerDashboardPage() {
                                     <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-black text-indigo-800 shrink-0">
                                       {phase.phaseName || `第 ${phase.phaseNumber} 期`}
                                     </span>
-                                    <span className="font-semibold text-slate-800 text-xs truncate">
+                                    <Link
+                                      href={`/projects/${phase.id}/milestones`}
+                                      prefetch={true}
+                                      className="font-semibold text-slate-800 text-xs truncate hover:text-blue-600 hover:underline transition-colors"
+                                      title="點擊查看分期明細與里程碑進度"
+                                    >
                                       {phase.projectName}
-                                    </span>
+                                    </Link>
                                   </div>
                                 </td>
                               );
@@ -1132,17 +1137,10 @@ export default function ManagerDashboardPage() {
                                 return (
                                   <td key={col.key} className="p-3 text-center align-middle whitespace-nowrap">
                                     <div className="flex items-center justify-center gap-1.5">
-                                      <Link
-                                        href={`/projects/${phase.id}/milestones`}
-                                        prefetch={true}
-                                        className="inline-flex h-7 items-center justify-center rounded bg-slate-50 border border-slate-300 px-2.5 text-xs font-bold text-slate-700 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 shadow-2xs transition-colors whitespace-nowrap"
-                                      >
-                                        細節
-                                      </Link>
                                       <button
                                         type="button"
                                         onClick={() => openEditProject(phase)}
-                                        className="inline-flex h-7 items-center justify-center rounded bg-amber-50 border border-amber-300 px-2 text-xs font-bold text-amber-800 hover:bg-amber-100 hover:border-amber-400 shadow-2xs transition-colors whitespace-nowrap"
+                                        className="inline-flex h-7 w-7 items-center justify-center rounded bg-amber-50 border border-amber-300 text-xs font-bold text-amber-800 hover:bg-amber-100 hover:border-amber-400 shadow-2xs transition-colors whitespace-nowrap"
                                         title="編輯"
                                         aria-label="編輯分期"
                                       >
@@ -1158,7 +1156,7 @@ export default function ManagerDashboardPage() {
                                             })
                                           }
                                           disabled={deletingProjectId !== null}
-                                          className="inline-flex h-7 items-center justify-center rounded bg-red-50 border border-red-200 px-2 text-xs font-bold text-red-700 hover:bg-red-100 hover:border-red-300 shadow-2xs transition-colors whitespace-nowrap"
+                                          className="inline-flex h-7 w-7 items-center justify-center rounded bg-red-50 border border-red-200 text-xs font-bold text-red-700 hover:bg-red-100 hover:border-red-300 shadow-2xs transition-colors whitespace-nowrap"
                                           title={(p.phases?.length || 0) <= 1 ? "解除分期並還原為單一案件" : "刪除此分期"}
                                           aria-label={(p.phases?.length || 0) <= 1 ? "解除分期並還原為單一案件" : "刪除此分期"}
                                         >
@@ -1186,7 +1184,7 @@ export default function ManagerDashboardPage() {
                                 priority: "MEDIUM",
                                 dueDate: todayDate(),
                               })}
-                              className="inline-flex h-7 items-center justify-center rounded border border-blue-700 bg-blue-600 px-2.5 text-xs font-bold text-white shadow-xs hover:bg-blue-700 transition-colors whitespace-nowrap"
+                              className="inline-flex h-7 items-center justify-center rounded border border-blue-600 bg-blue-600 px-2.5 text-xs font-bold text-white shadow-xs hover:bg-blue-700 transition-colors whitespace-nowrap"
                             >
                               指派任務
                             </button>

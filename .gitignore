@@ -18,6 +18,10 @@ yarn-debug.log*
 pnpm-debug.log*
 *.log
 
+# Local database backups
+/backups/
+*.dump
+
 # TypeScript and test output
 *.tsbuildinfo
 /coverage/
