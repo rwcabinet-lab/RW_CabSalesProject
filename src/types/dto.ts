@@ -236,6 +236,8 @@ export interface ColumnConfigDTO {
 export interface ProjectWithMilestonesDTO extends ProjectDTO {
   milestones: MilestoneDTO[];
   phases?: ProjectWithMilestonesDTO[];
+  trafficLight?: TrafficLightDTO;
+  isClosed?: boolean;
 }
 
 export interface MilestoneDetailsDTO {

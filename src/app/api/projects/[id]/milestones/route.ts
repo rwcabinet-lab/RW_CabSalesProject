@@ -73,6 +73,10 @@ export async function GET(
     if (!user) {
       return NextResponse.json({ error: "請先登入" }, { status: 401 });
     }
+    const readerPages = await getRolePages(user.role);
+    if (user.role !== "ADMIN" && !readerPages.includes("projects")) {
+      return NextResponse.json({ error: "目前層級無權存取案場與里程碑資料" }, { status: 403 });
+    }
 
     const projectId = params.id;
     const combined = await DataService.getProjectWithMilestones(projectId);
@@ -155,6 +159,10 @@ export async function PUT(
     if (!user) {
       return NextResponse.json({ error: "請先登入" }, { status: 401 });
     }
+    const userPages = await getRolePages(user.role);
+    if (user.role !== "ADMIN" && !userPages.includes("projects")) {
+      return NextResponse.json({ error: "目前層級無權存取案場與里程碑資料" }, { status: 403 });
+    }
     if (!combined) {
       return NextResponse.json({ error: "查無此案場資料" }, { status: 404 });
     }
@@ -169,8 +177,8 @@ export async function PUT(
     if (!isProjectRelated) {
       return NextResponse.json({ error: "您無權操作此案場里程碑" }, { status: 403 });
     }
-    const userPages = await getRolePages(user.role);
-    const canManageOrReorder = isManager || userPages.includes("milestone_reorder");
+    const canReorder = user.role === "ADMIN" || userPages.includes("milestone_reorder");
+    const canManageOrReorder = isManager || canReorder;
 
     if (action === "cancelLost") {
       if (!isManager) {
@@ -196,7 +204,7 @@ export async function PUT(
     }
 
     if (action === "reorder") {
-      if (!canManageOrReorder) {
+      if (!canReorder) {
         return NextResponse.json({ error: "您無權變更里程碑進度順序" }, { status: 403 });
       }
 
@@ -733,7 +741,7 @@ export async function PUT(
         updates.notes = updates.notes.trim();
       }
     }
-    if (cascadeShift && !canManageOrReorder) {
+    if (cascadeShift && !canReorder) {
       return NextResponse.json({ error: "您無權使用後續日期同步平移功能" }, { status: 403 });
     }
 

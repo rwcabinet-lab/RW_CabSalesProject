@@ -62,7 +62,7 @@ export function useSessionQuery() {
       const data = (await res.json()) as ApiResponse<{ user: SessionUserDTO | null }>;
       return data?.user || null;
     },
-    staleTime: 5 * 60 * 1000,
+    staleTime: 30 * 1000,
   });
 }
 
@@ -85,7 +85,7 @@ export function useUsersQuery() {
 /**
  * 取得客戶主檔清單（快取 30 秒，新增/更新/刪除時主動 invalidate）
  */
-export function useCustomersQuery() {
+export function useCustomersQuery(enabled = true) {
   return useQuery({
     queryKey: QUERY_KEYS.customers,
     queryFn: async (): Promise<CustomerDTO[]> => {
@@ -96,6 +96,7 @@ export function useCustomersQuery() {
       }
       return data;
     },
+    enabled,
     staleTime: 30 * 1000,
   });
 }
@@ -124,18 +125,19 @@ export function useColumnConfigQuery() {
 /**
  * 取得管理頁面設定之各階段進度預設天數（快取 5 分鐘）
  */
-export function useMilestoneDefaultDaysQuery() {
+export function useMilestoneDefaultDaysQuery(enabled = true) {
   return useQuery({
     queryKey: QUERY_KEYS.milestoneDefaultDays,
     queryFn: async (): Promise<Record<string, number>> => {
-      const res = await fetch("/api/admin/config?key=stageDays", { cache: "no-store" });
+      const res = await fetch("/api/projects/config/stage-days", { cache: "no-store" });
       const data = (await res.json()) as ApiResponse<{ stageDays: Record<string, number> }>;
       if (!res.ok || !data.stageDays) {
         throw new Error(data.error || "無法取得各階段進度預設天數");
       }
       return data.stageDays;
     },
-    staleTime: 5 * 60 * 1000,
+    enabled,
+    staleTime: 30 * 1000,
   });
 }
 

@@ -16,6 +16,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useManagerProjectStatusQuery } from "@/hooks/useQueries";
 import { SectionHelpButton } from "@/components/common/SectionHelpButton";
 import { toast } from "@/stores/useToastStore";
+import {
+  buildStatusReportCsv,
+  getCurrentTaiwanYearMonth,
+  getReportYearOptions,
+} from "@/lib/status-report-utils";
 import type {
   ManagerProjectStatusReportDTO,
   ProjectStatusItemDTO,
@@ -30,16 +35,23 @@ interface TargetEditForm {
   q2Actual: number;
   q3Target: number;
   q3Actual: number;
+  q4Target: number;
+  q4Actual: number;
   currTarget: number;
   currActual: number;
 }
 
 export function ManagerProjectStatusReport() {
   const queryClient = useQueryClient();
+  const currentPeriod = useMemo(() => getCurrentTaiwanYearMonth(), []);
+  const yearOptions = useMemo(
+    () => getReportYearOptions(currentPeriod.year),
+    [currentPeriod.year]
+  );
 
-  const [selectedYear, setSelectedYear] = useState<number>(2026);
-  const [selectedMonth, setSelectedMonth] = useState<number>(10);
-  const [billingYear, setBillingYear] = useState<number>(2026);
+  const [selectedYear, setSelectedYear] = useState<number>(() => currentPeriod.year);
+  const [selectedMonth, setSelectedMonth] = useState<number>(() => currentPeriod.month);
+  const [billingYear, setBillingYear] = useState<number>(() => currentPeriod.year);
   const [regionFilter, setRegionFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [stageView, setStageView] = useState<"ALL" | "SIGNED" | "ESTIMATING" | "QUOTED">("ALL");
@@ -49,13 +61,15 @@ export function ManagerProjectStatusReport() {
   const [targetForm, setTargetForm] = useState<TargetEditForm>({
     annualTarget: 250000000,
     q1Target: 60000000,
-    q1Actual: 45500000,
+    q1Actual: 0,
     q2Target: 60000000,
-    q2Actual: 37900000,
+    q2Actual: 0,
     q3Target: 60000000,
-    q3Actual: 52600000,
+    q3Actual: 0,
+    q4Target: 60000000,
+    q4Actual: 0,
     currTarget: 20000000,
-    currActual: 14900000,
+    currActual: 0,
   });
 
   // 分類手動切換彈窗
@@ -152,16 +166,26 @@ export function ManagerProjectStatusReport() {
     if (report?.targetSummary) {
       const ts = report.targetSummary;
       const periods = ts.periods;
+      const findQuarter = (q: 1 | 2 | 3 | 4) =>
+        periods.find((p) => p.periodKey.endsWith(`/Q${q}`) || p.periodLabel.endsWith(`/Q${q}`));
+      const q1 = findQuarter(1);
+      const q2 = findQuarter(2);
+      const q3 = findQuarter(3);
+      const q4 = findQuarter(4);
+      const curr = periods.find((p) => p.isCurrent) ?? periods[periods.length - 1];
+
       setTargetForm({
-        annualTarget: ts.annualTarget || 250000000,
-        q1Target: periods[0]?.targetAmount || 60000000,
-        q1Actual: periods[0]?.actualAmount || 45500000,
-        q2Target: periods[1]?.targetAmount || 60000000,
-        q2Actual: periods[1]?.actualAmount || 37900000,
-        q3Target: periods[2]?.targetAmount || 60000000,
-        q3Actual: periods[2]?.actualAmount || 52600000,
-        currTarget: periods[3]?.targetAmount || 20000000,
-        currActual: periods[3]?.actualAmount || 14900000,
+        annualTarget: ts.annualTarget ?? 250000000,
+        q1Target: q1?.targetAmount ?? 60000000,
+        q1Actual: q1?.actualAmount ?? 0,
+        q2Target: q2?.targetAmount ?? 60000000,
+        q2Actual: q2?.actualAmount ?? 0,
+        q3Target: q3?.targetAmount ?? 60000000,
+        q3Actual: q3?.actualAmount ?? 0,
+        q4Target: q4?.targetAmount ?? 60000000,
+        q4Actual: q4?.actualAmount ?? 0,
+        currTarget: curr?.targetAmount ?? 20000000,
+        currActual: curr?.actualAmount ?? 0,
       });
     }
     setTargetModalOpen(true);
@@ -174,6 +198,7 @@ export function ManagerProjectStatusReport() {
       const payload = {
         action: "UPDATE_TARGETS",
         year: selectedYear,
+        month: selectedMonth,
         config: {
           annualYear: selectedYear,
           annualTarget: Number(targetForm.annualTarget),
@@ -195,6 +220,12 @@ export function ManagerProjectStatusReport() {
               periodLabel: `${selectedYear}/Q3`,
               targetAmount: Number(targetForm.q3Target),
               manualActual: Number(targetForm.q3Actual),
+            },
+            {
+              periodKey: `${selectedYear}/Q4`,
+              periodLabel: `${selectedYear}/Q4`,
+              targetAmount: Number(targetForm.q4Target),
+              manualActual: Number(targetForm.q4Actual),
             },
             {
               periodKey: `${selectedYear}/${selectedMonth}月`,
@@ -244,56 +275,18 @@ export function ManagerProjectStatusReport() {
     }
   };
 
-  // 匯出 Excel (CSV with UTF-8 BOM)
+  // 匯出 Excel (CSV with UTF-8 BOM + 防公式注入)
   const handleExportCSV = () => {
     if (!report) return;
 
-    let csv = "\uFEFF"; // UTF-8 BOM
-    csv += `${selectedMonth} 月份系統櫃部經營會議報告\n\n`;
-
-    // 經營目標
-    csv += `2026年目標,NT $${(report.targetSummary.annualTarget / 1000000).toFixed(0)}M,達成率,${report.targetSummary.achievementRate}%,累積業績,$ ${(report.targetSummary.cumulativeActual / 1000000).toFixed(1)}M\n`;
-    csv += `月份,目標,業績/月,達成率,累積業績\n`;
-    report.targetSummary.periods.forEach((p) => {
-      csv += `${p.periodLabel},$ ${(p.targetAmount / 1000000).toFixed(1)}M,$ ${(p.actualAmount / 1000000).toFixed(1)}M,${p.achievementRate}%,$ ${(p.cumulativeActual / 1000000).toFixed(1)}M\n`;
-    });
-    csv += `\n`;
-
-    // 已簽約
-    csv += `【已簽約】\n竣工日期,客戶名稱,案場名稱,工程地區,戶數,金額,合計\n`;
-    report.signedSection.yearlyGroups.forEach((g) => {
-      g.projects.forEach((p, idx) => {
-        const subtotal = idx === 0 ? g.subtotalLabel : "";
-        csv += `"${g.year}","${p.customerName}","${p.projectName}","${p.region}",${p.unitCount},${p.amount || 0},"${subtotal}"\n`;
-      });
-    });
-    csv += `\n`;
-
-    // 估價中
-    csv += `【估價中】\n竣工日期,客戶名稱,案場名稱,工程地區,戶數,進度\n`;
-    report.estimatingSection.yearlyGroups.forEach((g) => {
-      g.projects.forEach((p) => {
-        csv += `"${g.year}","${p.customerName}","${p.projectName}","${p.region}",${p.unitCount},"${p.progressNotes || "估價中"}"\n`;
-      });
-    });
-    csv += `\n`;
-
-    // 已報價
-    csv += `【已報價】\n竣工日期,客戶名稱,案場名稱,工程地區,戶數,金額,合計\n`;
-    report.quotedSection.yearlyGroups.forEach((g) => {
-      g.projects.forEach((p, idx) => {
-        const subtotal = idx === 0 ? g.subtotalLabel : "";
-        csv += `"${g.year}","${p.customerName}","${p.projectName}","${p.region}",${p.unitCount},${p.amount || 0},"${subtotal}"\n`;
-      });
-    });
-
+    const csv = buildStatusReportCsv(report);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
     a.download = `系統櫃部經營會議報告_${selectedYear}年${selectedMonth}月.csv`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast.success("已成功匯出 Excel (CSV) 報表");
   };
 
@@ -329,7 +322,7 @@ export function ManagerProjectStatusReport() {
               onChange={(e) => setSelectedYear(parseInt(e.target.value, 10))}
               className="border border-slate-300 rounded-lg px-2.5 py-1.5 bg-slate-50 text-slate-800 font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
-              {[2025, 2026, 2027, 2028, 2029].map((y) => (
+              {yearOptions.map((y) => (
                 <option key={y} value={y}>
                   {y} 年
                 </option>
@@ -1010,91 +1003,66 @@ export function ManagerProjectStatusReport() {
               </div>
 
               <div className="grid grid-cols-2 gap-3">
-                <div className="p-3 bg-slate-50 rounded-xl space-y-2 border">
-                  <div className="font-bold text-slate-700">2026/Q1</div>
-                  <div>
-                    <span className="text-xs text-slate-500">目標：</span>
-                    <input
-                      type="number"
-                      value={targetForm.q1Target}
-                      onChange={(e) => setTargetForm({ ...targetForm, q1Target: parseFloat(e.target.value) || 0 })}
-                      className="w-full border rounded p-1 text-xs font-mono mt-0.5"
-                    />
+                {(
+                  [
+                    { label: `${selectedYear}/Q1`, targetKey: "q1Target", actualKey: "q1Actual" },
+                    { label: `${selectedYear}/Q2`, targetKey: "q2Target", actualKey: "q2Actual" },
+                    { label: `${selectedYear}/Q3`, targetKey: "q3Target", actualKey: "q3Actual" },
+                    { label: `${selectedYear}/Q4`, targetKey: "q4Target", actualKey: "q4Actual" },
+                  ] as const
+                ).map((qItem) => (
+                  <div key={qItem.label} className="p-3 bg-slate-50 rounded-xl space-y-2 border">
+                    <div className="font-bold text-slate-700">{qItem.label}</div>
+                    <div>
+                      <span className="text-xs text-slate-500">目標：</span>
+                      <input
+                        type="number"
+                        min="0"
+                        value={targetForm[qItem.targetKey]}
+                        onChange={(e) =>
+                          setTargetForm({ ...targetForm, [qItem.targetKey]: parseFloat(e.target.value) || 0 })
+                        }
+                        className="w-full border rounded p-1 text-xs font-mono mt-0.5"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-xs text-slate-500">業績：</span>
+                      <input
+                        type="number"
+                        min="0"
+                        value={targetForm[qItem.actualKey]}
+                        onChange={(e) =>
+                          setTargetForm({ ...targetForm, [qItem.actualKey]: parseFloat(e.target.value) || 0 })
+                        }
+                        className="w-full border rounded p-1 text-xs font-mono mt-0.5"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <span className="text-xs text-slate-500">業績：</span>
-                    <input
-                      type="number"
-                      value={targetForm.q1Actual}
-                      onChange={(e) => setTargetForm({ ...targetForm, q1Actual: parseFloat(e.target.value) || 0 })}
-                      className="w-full border rounded p-1 text-xs font-mono mt-0.5"
-                    />
-                  </div>
-                </div>
+                ))}
 
-                <div className="p-3 bg-slate-50 rounded-xl space-y-2 border">
-                  <div className="font-bold text-slate-700">2026/Q2</div>
-                  <div>
-                    <span className="text-xs text-slate-500">目標：</span>
-                    <input
-                      type="number"
-                      value={targetForm.q2Target}
-                      onChange={(e) => setTargetForm({ ...targetForm, q2Target: parseFloat(e.target.value) || 0 })}
-                      className="w-full border rounded p-1 text-xs font-mono mt-0.5"
-                    />
-                  </div>
-                  <div>
-                    <span className="text-xs text-slate-500">業績：</span>
-                    <input
-                      type="number"
-                      value={targetForm.q2Actual}
-                      onChange={(e) => setTargetForm({ ...targetForm, q2Actual: parseFloat(e.target.value) || 0 })}
-                      className="w-full border rounded p-1 text-xs font-mono mt-0.5"
-                    />
-                  </div>
-                </div>
-
-                <div className="p-3 bg-slate-50 rounded-xl space-y-2 border">
-                  <div className="font-bold text-slate-700">2026/Q3</div>
-                  <div>
-                    <span className="text-xs text-slate-500">目標：</span>
-                    <input
-                      type="number"
-                      value={targetForm.q3Target}
-                      onChange={(e) => setTargetForm({ ...targetForm, q3Target: parseFloat(e.target.value) || 0 })}
-                      className="w-full border rounded p-1 text-xs font-mono mt-0.5"
-                    />
-                  </div>
-                  <div>
-                    <span className="text-xs text-slate-500">業績：</span>
-                    <input
-                      type="number"
-                      value={targetForm.q3Actual}
-                      onChange={(e) => setTargetForm({ ...targetForm, q3Actual: parseFloat(e.target.value) || 0 })}
-                      className="w-full border rounded p-1 text-xs font-mono mt-0.5"
-                    />
-                  </div>
-                </div>
-
-                <div className="p-3 bg-rose-50 rounded-xl space-y-2 border border-rose-200">
-                  <div className="font-bold text-rose-700">2026/{selectedMonth}月 (當前)</div>
-                  <div>
-                    <span className="text-xs text-rose-600">目標：</span>
-                    <input
-                      type="number"
-                      value={targetForm.currTarget}
-                      onChange={(e) => setTargetForm({ ...targetForm, currTarget: parseFloat(e.target.value) || 0 })}
-                      className="w-full border rounded p-1 text-xs font-mono mt-0.5 border-rose-300"
-                    />
-                  </div>
-                  <div>
-                    <span className="text-xs text-rose-600">業績：</span>
-                    <input
-                      type="number"
-                      value={targetForm.currActual}
-                      onChange={(e) => setTargetForm({ ...targetForm, currActual: parseFloat(e.target.value) || 0 })}
-                      className="w-full border rounded p-1 text-xs font-mono mt-0.5 border-rose-300"
-                    />
+                <div className="col-span-2 p-3 bg-rose-50 rounded-xl space-y-2 border border-rose-200">
+                  <div className="font-bold text-rose-700">{selectedYear}/{selectedMonth}月 (當前)</div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <span className="text-xs text-rose-600">目標：</span>
+                      <input
+                        type="number"
+                        min="0"
+                        value={targetForm.currTarget}
+                        onChange={(e) => setTargetForm({ ...targetForm, currTarget: parseFloat(e.target.value) || 0 })}
+                        className="w-full border rounded p-1 text-xs font-mono mt-0.5 border-rose-300"
+                      />
+                    </div>
+                    <div>
+                      <span className="text-xs text-rose-600">業績：</span>
+                      <input
+                        type="number"
+                        min="0"
+                        value={targetForm.currActual}
+                        onChange={(e) => setTargetForm({ ...targetForm, currActual: parseFloat(e.target.value) || 0 })}
+                        className="w-full border rounded p-1 text-xs font-mono mt-0.5 border-rose-300"
+                      />
+                    </div>
                   </div>
                 </div>
               </div>

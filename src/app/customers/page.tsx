@@ -255,7 +255,7 @@ export default function CustomersPage() {
           onClick={openAddModal}
           className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow transition"
         >
-          <Plus className="w-4 h-4" /> 新增客戶主檔
+          <Plus className="w-4 h-4" /> 新增客戶資料
         </button>
       </div>
 
@@ -459,7 +459,7 @@ export default function CustomersPage() {
           <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-100 space-y-5 animate-in fade-in zoom-in duration-150">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-                <Users className="w-5 h-5 text-blue-600" /> {editingCustomerId ? "編輯客戶主檔" : "新增客戶主檔"}
+                <Users className="w-5 h-5 text-blue-600" /> {editingCustomerId ? "編輯客戶資料" : "新增客戶資料"}
               </h3>
               <button
                 onClick={() => setShowModal(false)}

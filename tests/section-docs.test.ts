@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it, expect } from "vitest";
 import { SECTION_DOCS } from "@/config/section-docs";
 import { useSectionHelpStore } from "@/stores/useSectionHelpStore";
@@ -108,10 +110,72 @@ describe("Section Documentation System (各頁面區塊專用說明文件系統)
       "時程延誤與異常警示清單",
       "24 項標準里程碑",
       "工程驗收",
+      "客戶主檔",
+      "新增客戶主檔",
+      "返回工作台",
+      "3-5 送約/簽約",
+      "階段 / 進度",
+      "客戶 / 折數",
+      "報價 / 戶數",
+      "業務 / 業助",
     ];
 
     for (const badTerm of forbiddenTerms) {
       expect(serialized).not.toContain(badTerm);
+    }
+  });
+
+  it("導覽列、README 與操作手冊用詞與現行系統畫面、權限及版本規則一致", () => {
+    const navbarSource = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/layout/Navbar.tsx"),
+      "utf-8"
+    );
+    const readmeSource = fs.readFileSync(
+      path.resolve(process.cwd(), "README.md"),
+      "utf-8"
+    );
+    const manualSource = fs.readFileSync(
+      path.resolve(
+        process.cwd(),
+        "docs/系統全角色操作手冊與效益指南_業務_業助_主管.md"
+      ),
+      "utf-8"
+    );
+    const milestonesSource = fs.readFileSync(
+      path.resolve(process.cwd(), "src/app/projects/[id]/milestones/page.tsx"),
+      "utf-8"
+    );
+
+    // 導覽列與案場詳情連結使用最新模組標準名稱
+    expect(navbarSource).toContain('label: "客戶資料管理"');
+    expect(navbarSource).not.toContain("客戶主檔");
+    expect(milestonesSource).toContain("返回案場筆記");
+    expect(milestonesSource).not.toContain("返回工作台");
+
+    // README 與現行系統一致
+    expect(readmeSource).toContain("業務 案場業助");
+    expect(readmeSource).toContain("6 款主題配色");
+    expect(readmeSource).not.toContain("業務 業助");
+    expect(readmeSource).not.toContain("5 款主題配色");
+    expect(readmeSource).not.toContain("整合指派給個人的進行中里程碑與主管交辦任務");
+
+    // 操作手冊與現行系統一致
+    expect(manualSource).toContain("3-6 送約/簽約");
+    expect(manualSource).toContain("六款主題配色");
+    expect(manualSource).toContain("緊湊高容量");
+    expect(manualSource).toContain("無版本號干擾");
+    expect(manualSource).toContain("＋ 新增客戶資料");
+    expect(manualSource).toContain("客戶資料管理");
+    for (const obsolete of [
+      "3-5 送約/簽約",
+      "五大現代化主題配色",
+      "套用並儲存設定",
+      "附帶最新版本徽章",
+      "頂部統計卡片",
+      "階段 / 進度",
+      "報價 / 戶數",
+    ]) {
+      expect(manualSource).not.toContain(obsolete);
     }
   });
 });

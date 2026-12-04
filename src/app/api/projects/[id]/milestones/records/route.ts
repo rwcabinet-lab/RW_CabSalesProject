@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DataService } from "@/lib/data-service";
-import { canUserAccessProject, getUserFromRequest } from "@/lib/access-control";
+import { canUserAccessPath, canUserAccessProject, getUserFromRequest } from "@/lib/access-control";
 import { QUOTE_STAGE_CODES } from "@/lib/constants";
 import { handleApiError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
@@ -13,6 +13,9 @@ export async function GET(
     const user = await getUserFromRequest(req);
     if (!user) {
       return NextResponse.json({ error: "請先登入" }, { status: 401 });
+    }
+    if (!(await canUserAccessPath(user.id, "/api/projects", req.method))) {
+      return NextResponse.json({ error: "目前層級無權存取案場與里程碑資料" }, { status: 403 });
     }
 
     const access = await canUserAccessProject(user, params.id);
@@ -46,6 +49,9 @@ export async function POST(
     const user = await getUserFromRequest(req);
     if (!user) {
       return NextResponse.json({ error: "請先登入" }, { status: 401 });
+    }
+    if (!(await canUserAccessPath(user.id, "/api/projects", req.method))) {
+      return NextResponse.json({ error: "目前層級無權存取案場與里程碑資料" }, { status: 403 });
     }
 
     const access = await canUserAccessProject(user, params.id);
@@ -107,6 +113,9 @@ export async function DELETE(
     const user = await getUserFromRequest(req);
     if (!user) {
       return NextResponse.json({ error: "請先登入" }, { status: 401 });
+    }
+    if (!(await canUserAccessPath(user.id, "/api/projects", req.method))) {
+      return NextResponse.json({ error: "目前層級無權存取案場與里程碑資料" }, { status: 403 });
     }
 
     const access = await canUserAccessProject(user, params.id);

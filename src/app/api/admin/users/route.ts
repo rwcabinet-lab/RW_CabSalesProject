@@ -7,13 +7,8 @@ import { invalidateLoginUsersCache } from "@/lib/data-service";
 import { ConfigService } from "@/lib/services";
 import { ROLE_OPTIONS } from "@/lib/page-access";
 import { handleApiError } from "@/lib/errors";
-import {
-  clearPasswordChanged,
-  generateInitialPassword,
-  hashPassword,
-  PASSWORD_CHANGED_CONFIG_KEY,
-  type PasswordChangedMap,
-} from "@/lib/password";
+import { generateInitialPassword, hashPassword } from "@/lib/password";
+import { getAllUsersPasswordMap, saveUserPasswordState } from "@/lib/password-store";
 
 const validRoles = new Set<string>(ROLE_OPTIONS.map(({ value }) => value));
 const employeeIdPattern = /^[a-zA-Z0-9]+$/;
@@ -43,39 +38,24 @@ export async function GET(request: NextRequest) {
   if (auth.response) return auth.response;
 
   try {
-    const [users, records, activityMap, passwords] = await Promise.all([
-      prisma.user.findMany({
-        where: { NOT: { email: { startsWith: "preview-" } } },
-        select: { id: true, name: true, email: true, role: true },
-        orderBy: [{ role: "asc" }, { name: "asc" }],
-      }),
-      ConfigService.getAppConfig<Array<{
-        userId?: string;
-        employeeNo?: string;
-        loginAt: string;
-        status?: string;
-      }>>("login_records", []).catch(() => []),
+    const users = await prisma.user.findMany({
+      where: { NOT: { email: { startsWith: "preview-" } } },
+      select: { id: true, name: true, email: true, role: true },
+      orderBy: [{ role: "asc" }, { name: "asc" }],
+    });
+
+    const [latestLoginMap, activityMap, passwordMap] = await Promise.all([
+      ConfigService.getLatestLoginAtByUsers(users).catch(() => new Map<string, string>()),
       getAllUserActivityRecords().catch(() => new Map()),
-      ConfigService.getAppConfig<Record<string, string>>("user_passwords", {}).catch(() => ({} as Record<string, string>)),
+      getAllUsersPasswordMap(users).catch(() => new Map<string, boolean>()),
     ]);
 
-    // 依照登入時間由新到舊排序所有紀錄
-    const sortedRecords = [...records].sort(
-      (a, b) => new Date(b.loginAt).getTime() - new Date(a.loginAt).getTime()
-    );
-
     const usersWithLastLogin = users.map((u) => {
-      const uEmailLower = u.email?.toLowerCase();
-      const latestSuccess = sortedRecords.find(
-        (r) =>
-          r.status !== "FAILED" &&
-          (r.userId === u.id || (uEmailLower && r.employeeNo?.toLowerCase() === uEmailLower))
-      );
-      const lastLoginAt = latestSuccess?.loginAt || null;
+      const lastLoginAt = latestLoginMap.get(u.id) || null;
       const activity = computeActivitySummary(activityMap.get(u.id), lastLoginAt);
       return {
         ...u,
-        hasPassword: Boolean(passwords[u.id] || passwords[u.email]),
+        hasPassword: Boolean(passwordMap.get(u.id)),
         lastLoginAt,
         lastActiveAt: activity.lastActiveAt,
         activeDays7d: activity.activeDays7d,
@@ -105,22 +85,10 @@ export async function POST(request: NextRequest) {
     });
 
     const initialPassword = generateInitialPassword();
-    const passwords = await ConfigService.getAppConfig<Record<string, string>>("user_passwords", {});
-    await ConfigService.setAppConfig("user_passwords", {
-      ...passwords,
-      [user.id]: hashPassword(initialPassword),
+    await saveUserPasswordState(user.id, {
+      passwordHash: hashPassword(initialPassword),
+      passwordChangedAt: null,
     });
-
-    const passwordChangedMap = await ConfigService.getAppConfig<PasswordChangedMap>(
-      PASSWORD_CHANGED_CONFIG_KEY,
-      {}
-    ).catch(() => ({} as PasswordChangedMap));
-    if (user.id in passwordChangedMap || user.email in passwordChangedMap) {
-      await ConfigService.setAppConfig(
-        PASSWORD_CHANGED_CONFIG_KEY,
-        clearPasswordChanged(passwordChangedMap, user.id, user.email)
-      );
-    }
 
     invalidateLoginUsersCache();
     return NextResponse.json({ ...user, hasPassword: true, initialPassword }, { status: 201 });

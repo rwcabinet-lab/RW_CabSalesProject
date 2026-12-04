@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
@@ -159,11 +159,18 @@ export function WorkbenchCompleteTaskModal({ onInvalidate }: CompleteTaskModalPr
   const { data: stageDays } = useMilestoneDefaultDaysQuery();
   const defaultInstallDays = String(stageDays?.["6-1"] ?? MILESTONE_DEFAULT_DAYS["6-1"] ?? 5);
   const [installDaysInput, setInstallDaysInput] = useState("");
+  const [installDaysTouched, setInstallDaysTouched] = useState(false);
 
   useEffect(() => {
-    setInstallDaysInput(defaultInstallDays);
+    setInstallDaysTouched(false);
     setCompletionError("");
-  }, [taskToComplete?.id, defaultInstallDays]);
+  }, [taskToComplete?.id]);
+
+  useEffect(() => {
+    if (!installDaysTouched) {
+      setInstallDaysInput(defaultInstallDays);
+    }
+  }, [taskToComplete?.id, defaultInstallDays, installDaysTouched]);
 
   if (!taskToComplete) return null;
 
@@ -259,12 +266,16 @@ export function WorkbenchCompleteTaskModal({ onInvalidate }: CompleteTaskModalPr
           <label className="mb-4 block text-sm font-semibold">
             安裝天數 *
             <input
-              type="number"
-              min="1"
-              step="1"
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
               required
+              placeholder={defaultInstallDays}
               value={installDaysInput}
-              onChange={(e) => setInstallDaysInput(e.target.value)}
+              onChange={(e) => {
+                setInstallDaysTouched(true);
+                setInstallDaysInput(e.target.value.replace(/[^\d]/g, ""));
+              }}
               className="mt-2 w-full rounded border p-2 font-normal text-right tabular-nums"
             />
           </label>
@@ -335,6 +346,7 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
   const { data: stageDays } = useMilestoneDefaultDaysQuery();
   const defaultInstallDays = String(stageDays?.["6-1"] ?? MILESTONE_DEFAULT_DAYS["6-1"] ?? 5);
   const [advanceInstallDays, setAdvanceInstallDays] = useState("");
+  const [installDaysTouched, setInstallDaysTouched] = useState(false);
 
   const isManager = ["ADMIN", "LEVEL_MANAGER", "SALES_MANAGER"].includes(sessionUser?.role || "");
   const canJumpOrSkip = Boolean(
@@ -344,15 +356,24 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
   );
 
   useEffect(() => {
+    setInstallDaysTouched(false);
+  }, [projectToAdvance?.id, projectToAdvance?.activeMilestone?.id]);
+
+  useEffect(() => {
+    if (!installDaysTouched) {
+      setAdvanceInstallDays(
+        projectToAdvance?.installDays != null ? String(projectToAdvance.installDays) : defaultInstallDays,
+      );
+    }
+  }, [projectToAdvance?.id, projectToAdvance?.activeMilestone?.id, projectToAdvance?.installDays, defaultInstallDays, installDaysTouched]);
+
+  useEffect(() => {
     setAdvanceError("");
     setCanSubmitAudit(false);
     setAuditSubmittedAt(getTaiwanDateTimeString());
     setSelectedTargetId("");
     setSkipChecked(false);
     setProjectMilestones([]);
-    setAdvanceInstallDays(
-      projectToAdvance?.installDays != null ? String(projectToAdvance.installDays) : defaultInstallDays,
-    );
 
     if (!projectToAdvance?.id || !canJumpOrSkip) return;
     let active = true;
@@ -660,12 +681,16 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
               <label className="block text-xs font-bold text-slate-700">
                 安裝天數 *
                 <input
-                  type="number"
-                  min="1"
-                  step="1"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   required
+                  placeholder={defaultInstallDays}
                   value={advanceInstallDays}
-                  onChange={(e) => setAdvanceInstallDays(e.target.value)}
+                  onChange={(e) => {
+                    setInstallDaysTouched(true);
+                    setAdvanceInstallDays(e.target.value.replace(/[^\d]/g, ""));
+                  }}
                   className="mt-1.5 w-full rounded-lg border border-slate-300 p-2 text-xs font-medium text-right tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
                 />
               </label>
@@ -756,9 +781,18 @@ export function WorkbenchAddPhaseModal({
   const [salesRepId, setSalesRepId] = useState("");
   const { data: stageDays } = useMilestoneDefaultDaysQuery();
   const defaultInstallDays = String(stageDays?.["6-1"] ?? MILESTONE_DEFAULT_DAYS["6-1"] ?? 5);
+  const initializedModalRef = useRef<string | null>(null);
+  const [installDaysTouched, setInstallDaysTouched] = useState(false);
 
   useEffect(() => {
-    if (projectToAddPhase) {
+    if (!projectToAddPhase) {
+      initializedModalRef.current = null;
+      setInstallDaysTouched(false);
+      return;
+    }
+    if (initializedModalRef.current !== projectToAddPhase.id) {
+      initializedModalRef.current = projectToAddPhase.id;
+      setInstallDaysTouched(false);
       const hasExistingPhases = Boolean(projectToAddPhase.phases && projectToAddPhase.phases.length > 0);
       const nextNum = (projectToAddPhase.phases?.length || 0) + 1;
       setPhaseName(`第 ${nextNum} 期`);
@@ -780,8 +814,10 @@ export function WorkbenchAddPhaseModal({
         setUnitCount("");
       }
       setSalesRepId(projectToAddPhase.salesRepId || selectableUsers[0]?.id || "");
+    } else if (!installDaysTouched && projectToAddPhase.installDays == null) {
+      setInstallDaysInput(defaultInstallDays);
     }
-  }, [projectToAddPhase, selectableUsers, defaultInstallDays]);
+  }, [projectToAddPhase, selectableUsers, defaultInstallDays, installDaysTouched]);
 
   if (!projectToAddPhase) return null;
 
@@ -878,12 +914,16 @@ export function WorkbenchAddPhaseModal({
           <label className="font-semibold text-slate-700">
             安裝天數 *
             <input
-              type="number"
-              min="1"
-              step="1"
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
               required
+              placeholder={defaultInstallDays}
               value={installDaysInput}
-              onChange={(e) => setInstallDaysInput(e.target.value)}
+              onChange={(e) => {
+                setInstallDaysTouched(true);
+                setInstallDaysInput(e.target.value.replace(/[^\d]/g, ""));
+              }}
               className="mt-1 w-full rounded border border-slate-300 p-2 text-xs font-normal text-right tabular-nums focus:ring-2 focus:ring-blue-500 focus:outline-none"
             />
           </label>

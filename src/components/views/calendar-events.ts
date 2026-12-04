@@ -5,6 +5,20 @@ export type CalendarEvent =
   | { type: "MILESTONE"; project: ProjectWithMilestonesDTO; milestone: MilestoneDTO }
   | { type: "TASK"; task: TaskDTO };
 
+const CALENDAR_STAFF_ROLE_LABELS: Record<string, string> = {
+  SALES_MANAGER: "業務主管",
+  SALES: "業務",
+  ASSISTANT: "案場業助",
+  SITE_ENGINEER: "工務人員",
+};
+
+/**
+ * 取得行事曆人員篩選區顯示的角色稱謂
+ */
+export function getCalendarStaffRoleLabel(role: string): string {
+  return CALENDAR_STAFF_ROLE_LABELS[role] || "同仁";
+}
+
 /**
  * 將日期字串轉為 YYYY-MM-DD 鍵值供月曆格子索引使用
  */

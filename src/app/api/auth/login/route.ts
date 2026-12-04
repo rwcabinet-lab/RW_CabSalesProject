@@ -7,18 +7,13 @@ import { SESSION_COOKIE_NAME, signSessionUserId } from "@/lib/session";
 import { handleApiError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import {
-  checkLoginRateLimit,
-  recordLoginAttempt,
-  recordLoginFailure,
-  recordLoginSuccess,
+  checkLoginRateLimitPersistent,
+  recordLoginAttemptPersistent,
+  recordLoginFailurePersistent,
+  recordLoginSuccessPersistent,
 } from "@/lib/rate-limiter";
-import {
-  hashPassword,
-  hasUserChangedPassword,
-  PASSWORD_CHANGED_CONFIG_KEY,
-  verifyPassword,
-  type PasswordChangedMap,
-} from "@/lib/password";
+import { hashPassword, verifyPassword } from "@/lib/password";
+import { getUserPasswordState, saveUserPasswordState } from "@/lib/password-store";
 
 export async function POST(req: NextRequest) {
   try {
@@ -40,8 +35,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 1. 執行 IP 與工號雙維度防暴力破解限流檢查
-    const rateLimit = checkLoginRateLimit(ipAddress, employeeNo);
+    // 1. 執行 IP 與工號雙維度持久化防暴力破解限流檢查（重啟與多執行個體狀態不重置）
+    const rateLimit = await checkLoginRateLimitPersistent(ipAddress, employeeNo);
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: rateLimit.error },
@@ -53,7 +48,7 @@ export async function POST(req: NextRequest) {
         }
       );
     }
-    recordLoginAttempt(ipAddress);
+    await recordLoginAttemptPersistent(ipAddress);
 
     // 2. 依據五碼員工編號（儲存於 email 欄位）或 ID 尋找使用者（支援英文字母不分大小寫比對）
     const user = await prisma.user.findFirst({
@@ -66,22 +61,53 @@ export async function POST(req: NextRequest) {
     });
 
     if (!user || user.email.startsWith("preview-")) {
-      recordLoginFailure(employeeNo);
+      await recordLoginFailurePersistent(employeeNo);
       return NextResponse.json(
         { error: "員工編號或密碼不正確，兩者均符合才可登入" },
         { status: 401 }
       );
     }
 
-    const passwords = await DataService.getAppConfig<Record<string, string>>("user_passwords", {});
-    const storedPassword = passwords[user.id] || passwords[user.email];
+    const authState = await getUserPasswordState(user.id, user.email);
+    const storedPassword = authState.passwordHash;
     const { valid, needsRehash } = verifyPassword(password, storedPassword);
 
     // 3. 嚴格驗證加鹽雜湊密碼（不允許無密碼或預設通用密碼 "0000" 登入）
     if (!valid) {
-      recordLoginFailure(employeeNo);
+      await Promise.all([
+        recordLoginFailurePersistent(employeeNo),
+        DataService.recordLoginLog({
+          userId: user.id,
+          employeeNo: user.email,
+          userName: user.name,
+          role: user.role,
+          loginAt: new Date().toISOString(),
+          ipAddress,
+          userAgent,
+          status: "FAILED",
+          failureReason: storedPassword ? "密碼不符" : "帳號尚未設定初始密碼",
+        }),
+      ]);
 
-      void DataService.recordLoginLog({
+      return NextResponse.json(
+        { error: "員工編號或密碼不正確，兩者均符合才可登入" },
+        { status: 401 }
+      );
+    }
+
+    // 4. 若資料庫仍為舊版明文密碼或尚未遷移至獨立鍵值，於登入驗證成功後透明升級並獨立保存
+    if (needsRehash) {
+      await saveUserPasswordState(user.id, {
+        passwordHash: hashPassword(password),
+        passwordChangedAt: authState.mustChangePassword ? null : new Date().toISOString(),
+      });
+    }
+
+    // 5. 登入成功：清除該帳號累積之持久化失敗計數並獨立寫入個人登入紀錄
+    recordUserActivityThrottled(user.id);
+    const [, , profile] = await Promise.all([
+      recordLoginSuccessPersistent(employeeNo),
+      DataService.recordLoginLog({
         userId: user.id,
         employeeNo: user.email,
         userName: user.name,
@@ -89,55 +115,17 @@ export async function POST(req: NextRequest) {
         loginAt: new Date().toISOString(),
         ipAddress,
         userAgent,
-        status: "FAILED",
-        failureReason: storedPassword ? "密碼不符" : "帳號尚未設定初始密碼",
-      });
+        status: "SUCCESS",
+      }),
+      loadUserAccessProfile(user.id),
+    ]);
 
-      return NextResponse.json(
-        { error: "員工編號或密碼不正確，兩者均符合才可登入" },
-        { status: 401 }
-      );
-    }
-
-    // 4. 若資料庫仍為舊版明文密碼，於登入驗證成功後透明升級為 scrypt 加鹽雜湊
-    if (needsRehash) {
-      const nextPasswords = { ...passwords, [user.id]: hashPassword(password) };
-      if (user.email !== user.id && user.email in nextPasswords) {
-        delete nextPasswords[user.email];
-      }
-      await DataService.setAppConfig("user_passwords", nextPasswords);
-    }
-
-    // 4. 登入成功：清除該帳號累積之失敗計數並記錄日誌
-    recordLoginSuccess(employeeNo);
-    recordUserActivityThrottled(user.id);
-
-    void DataService.recordLoginLog({
-      userId: user.id,
-      employeeNo: user.email,
-      userName: user.name,
-      role: user.role,
-      loginAt: new Date().toISOString(),
-      ipAddress,
-      userAgent,
-      status: "SUCCESS",
-    });
-
-    const profile = await loadUserAccessProfile(user.id);
     if (!profile || profile.email.startsWith("preview-")) {
       return NextResponse.json({ error: "找不到此使用者權限設定" }, { status: 404 });
     }
 
-    const passwordChangedMap = await DataService.getAppConfig<PasswordChangedMap>(
-      PASSWORD_CHANGED_CONFIG_KEY,
-      {}
-    ).catch(() => ({} as PasswordChangedMap));
     const resolvedUserId = profile.id || user.id;
-    const mustChangePassword = !hasUserChangedPassword(
-      resolvedUserId,
-      profile.email,
-      passwordChangedMap
-    );
+    const mustChangePassword = authState.mustChangePassword;
 
     const response = NextResponse.json({
       user: {

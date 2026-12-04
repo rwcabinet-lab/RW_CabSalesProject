@@ -130,10 +130,9 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
   const canManageMilestones = ["ADMIN", "LEVEL_MANAGER", "SALES_MANAGER"].includes(sessionUser?.role || "");
   const hasMilestoneReorderPermission =
     sessionUser?.role === "ADMIN" ||
-    canManageMilestones ||
     Boolean(sessionUser?.accessiblePages?.includes("milestone_reorder"));
   const canReorderMilestones = hasMilestoneReorderPermission;
-  const canEditMilestones = hasMilestoneReorderPermission;
+  const canEditMilestones = canManageMilestones || hasMilestoneReorderPermission;
   const assignees = useMemo(() => {
     return users.filter((user: UserDTO) => isAssignableRole(user.role));
   }, [users]);
@@ -241,7 +240,7 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
   const handleSaveProjectInfo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!project) return;
-    const parsedDays = parseInstallDaysInput(projectEditForm.installDays || defaultInstallDays);
+    const parsedDays = parseInstallDaysInput(projectEditForm.installDays);
     if (!parsedDays.valid) {
       setProjectEditError("安裝天數須為大於等於 1 的整數，不可留白");
       return;
@@ -253,13 +252,13 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
         id: project.id,
         projectName: projectEditForm.projectName,
         siteAddress: projectEditForm.siteAddress,
-        siteCondition: projectEditForm.siteCondition,
-        expectedDate: projectEditForm.expectedDate || undefined,
+        siteCondition: projectEditForm.siteCondition.trim() || null,
+        expectedDate: projectEditForm.expectedDate.trim() || null,
         installDays: parsedDays.value,
-        ...(isBillingLocked ? {} : { billingDate: projectEditForm.billingDate || null }),
-        unitCount: projectEditForm.unitCount ? Number(projectEditForm.unitCount) : undefined,
-        cost: projectEditForm.cost ? Math.round(Number(projectEditForm.cost)) : undefined,
-        quoteAmount: projectEditForm.quoteAmount ? Math.round(Number(projectEditForm.quoteAmount)) : undefined,
+        ...(isBillingLocked ? {} : { billingDate: projectEditForm.billingDate.trim() || null }),
+        unitCount: projectEditForm.unitCount.trim() !== "" ? Number(projectEditForm.unitCount) : null,
+        cost: projectEditForm.cost.trim() !== "" ? Math.round(Number(projectEditForm.cost)) : null,
+        quoteAmount: projectEditForm.quoteAmount.trim() !== "" ? Math.round(Number(projectEditForm.quoteAmount)) : null,
         salesRepId: projectEditForm.salesRepId || undefined,
       };
       const res = await fetch("/api/projects", {
@@ -1009,7 +1008,7 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
       {/* 頁首 */}
       <div className="flex items-center justify-between">
         <Link href="/dashboard/workbench" className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:text-slate-900">
-          <ArrowLeft className="w-4 h-4" /> 返回工作台
+          <ArrowLeft className="w-4 h-4" /> 返回案場筆記
         </Link>
         <div className="flex items-center gap-3">
           <label className="text-xs font-bold text-slate-600 flex items-center gap-1.5">
@@ -1094,6 +1093,7 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
             <div><span className="text-slate-400">客戶類型：</span><span className="font-semibold text-slate-700">{CUSTOMER_TYPE_LABELS[project.customerType] || project.customerType}</span></div>
             <div><span className="text-slate-400">客戶折數：</span><span className="font-semibold text-slate-700">{project.defaultDiscount === 1 ? "牌價" : `${(project.defaultDiscount * 10).toFixed(1)} 折`}</span></div>
             <div><span className="text-slate-400">主責業務：</span><span className="font-semibold text-slate-700">{project.salesRepName || "未指派"}</span></div>
+            <div><span className="text-slate-400">案場業助：</span><span className="font-semibold text-slate-700">{project.salesAssistantName || "未指定"}</span></div>
             <div><span className="text-slate-400">進場日：</span><span className="font-semibold text-slate-700">{project.expectedDate?.slice(0, 10) || "未設定"}</span></div>
             <div><span className="text-slate-400">立帳日：</span><span className="font-semibold text-slate-700">{project.billingDate?.slice(0, 10) || "未設定"}</span></div>
             <div><span className="text-slate-400">戶數：</span><span className="font-semibold text-slate-700">{project.unitCount ?? "未填"}{project.unitCount != null ? " 戶" : ""}</span></div>
@@ -1338,8 +1338,8 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                             className="w-full border rounded p-1.5"
                           />
                           {m.stageCode === "6-1" ? (
-                            <p className={`mt-1 text-[11px] font-semibold ${syncCascadeShift ? "text-blue-600" : "text-slate-500"}`}>
-                              {syncCascadeShift
+                            <p className={`mt-1 text-[11px] font-semibold ${canReorderMilestones && syncCascadeShift ? "text-blue-600" : "text-slate-500"}`}>
+                              {canReorderMilestones && syncCascadeShift
                                 ? "ℹ️ 依「進場日期 ＋ 安裝天數」推算完工，並同步重算後續安裝項目"
                                 : "ℹ️ 未勾選［後續日期同步平移］，僅更新進場安裝自身完工基準"}
                             </p>
@@ -1347,7 +1347,7 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                             <p className="mt-1 text-[11px] text-slate-500 font-semibold">
                               ℹ️ ［立帳/結案］採全手動設定日期，不連動平移後續項目
                             </p>
-                          ) : syncCascadeShift ? (
+                          ) : canReorderMilestones && syncCascadeShift ? (
                             <p className="mt-1 text-[11px] text-blue-600 font-semibold">
                               ℹ️ 已啟用［後續日期同步平移］
                             </p>
@@ -1359,12 +1359,13 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                               安裝天數 <span className="text-red-500">*</span>
                             </label>
                             <input
-                              type="number"
-                              min="1"
-                              step="1"
+                              type="text"
+                              inputMode="numeric"
+                              pattern="[0-9]*"
                               required
+                              placeholder={defaultInstallDays}
                               value={editForm.installDays}
-                              onChange={(e) => setEditForm({ ...editForm, installDays: e.target.value })}
+                              onChange={(e) => setEditForm({ ...editForm, installDays: e.target.value.replace(/[^\d]/g, "") })}
                               className="w-full border rounded p-1.5 text-right tabular-nums"
                             />
                           </div>
@@ -1572,8 +1573,8 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                                   setCompletionModal({
                                     milestone: m,
                                     actualDueDate: isDispatch || isDrawingConfirm ? "" : todayDate(),
-                                    installDays: isDispatch
-                                      ? (project?.installDays != null ? String(project.installDays) : defaultInstallDays)
+                                    installDays: isDispatch && project?.installDays != null
+                                      ? String(project.installDays)
                                       : undefined,
                                     notes: "",
                                     skip: false,
@@ -1968,12 +1969,13 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                         安裝天數 <span className="text-red-500">*</span>
                       </label>
                       <input
-                        type="number"
-                        min="1"
-                        step="1"
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
                         required
+                        placeholder={defaultInstallDays}
                         value={completionModal.installDays ?? defaultInstallDays}
-                        onChange={(e) => setCompletionModal({ ...completionModal, installDays: e.target.value })}
+                        onChange={(e) => setCompletionModal({ ...completionModal, installDays: e.target.value.replace(/[^\d]/g, "") })}
                         className="w-full border rounded p-2 text-xs text-right tabular-nums"
                       />
                     </div>
@@ -2245,12 +2247,13 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                     安裝天數 <span className="text-red-500">*</span>
                   </label>
                   <input
-                    type="number"
-                    min="1"
-                    step="1"
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
                     required
+                    placeholder={defaultInstallDays}
                     value={projectEditForm.installDays}
-                    onChange={(e) => setProjectEditForm({ ...projectEditForm, installDays: e.target.value })}
+                    onChange={(e) => setProjectEditForm({ ...projectEditForm, installDays: e.target.value.replace(/[^\d]/g, "") })}
                     className="w-full border rounded p-2 text-xs text-right tabular-nums"
                   />
                 </div>

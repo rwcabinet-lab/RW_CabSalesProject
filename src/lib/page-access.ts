@@ -2,7 +2,7 @@ export const PAGE_ACCESS_OPTIONS = [
   { key: "workbench", label: "案場筆記", href: "/dashboard/workbench" },
   { key: "manager", label: "主管總控", href: "/dashboard/manager" },
   { key: "views", label: "視覺時程", href: "/views" },
-  { key: "customers", label: "客戶主檔", href: "/customers" },
+  { key: "customers", label: "客戶資料管理", href: "/customers" },
   { key: "projects", label: "案場、里程碑與報價", href: "/projects" },
   { key: "admin", label: "管理設定", href: "/admin" },
   { key: "milestone_reorder", label: "里程碑項目內容順序變更/日期平移", href: "" },
@@ -111,10 +111,11 @@ export function isAlwaysAllowedAuthenticatedPath(routePath: string): boolean {
 }
 
 /**
- * 於 Middleware / Edge 環境中進行無資料庫往返的高效能角色權限校驗
+ * 依據已載入的角色頁面授權清單，判定是否可存取指定頁面或 API 路徑
  */
-export function canRoleAccessPath(
+export function canPagesAccessPath(
   role: AppRole | string,
+  pages: readonly PageAccessKey[],
   pathname: string,
   method?: string,
 ): boolean {
@@ -125,12 +126,26 @@ export function canRoleAccessPath(
   if (routePath === "/forbidden") return true;
   if (routePath === "/login") return true;
   if (routePath.startsWith("/api/auth/")) return true;
-  if (role === "ADMIN") return true;
 
   const pageKey = getPageAccessKey(pathname, method);
-  if (pageKey === "admin") return false;
+  if (pageKey === "admin") return role === "ADMIN";
 
-  const allowedPages = DEFAULT_ROLE_PAGES[role as AppRole] || [];
+  if (routePath === "/api/projects/pinned") {
+    return (
+      pages.includes("workbench") ||
+      pages.includes("projects") ||
+      pages.includes("manager")
+    );
+  }
+  if (routePath.startsWith("/api/projects/config/")) {
+    return (
+      pages.includes("workbench") ||
+      pages.includes("projects") ||
+      pages.includes("manager") ||
+      pages.includes("views") ||
+      pages.includes("admin")
+    );
+  }
   if (
     routePath === "/api/tasks" ||
     routePath.startsWith("/api/tasks/") ||
@@ -138,11 +153,24 @@ export function canRoleAccessPath(
     routePath.startsWith("/api/schedule/")
   ) {
     return (
-      allowedPages.includes("workbench") ||
-      allowedPages.includes("projects") ||
-      allowedPages.includes("manager")
+      pages.includes("workbench") ||
+      pages.includes("projects") ||
+      pages.includes("manager")
     );
   }
 
-  return allowedPages.includes(pageKey);
+  return pages.includes(pageKey);
+}
+
+/**
+ * 於 Middleware / Edge 環境中進行無資料庫往返的預設角色權限校驗
+ */
+export function canRoleAccessPath(
+  role: AppRole | string,
+  pathname: string,
+  method?: string,
+): boolean {
+  if (role === "ADMIN") return true;
+  const allowedPages = DEFAULT_ROLE_PAGES[role as AppRole] || [];
+  return canPagesAccessPath(role, allowedPages, pathname, method);
 }

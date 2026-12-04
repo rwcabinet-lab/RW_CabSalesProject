@@ -18,7 +18,18 @@ import { CalendarView } from "@/components/views/CalendarView";
 import { SectionHelpButton } from "@/components/common/SectionHelpButton";
 import type { CalendarStaffDTO, ProjectWithMilestonesDTO, TaskDTO } from "@/types/dto";
 import { useViewsDataQuery } from "@/hooks/useQueries";
-import { CUSTOMER_TYPE_LABELS, matchesStage } from "@/lib/constants";
+import { CUSTOMER_TYPE_LABELS } from "@/lib/constants";
+import {
+  getEffectiveProjectQuote,
+  getHierarchyProjectVisualTrafficLight,
+  isHierarchyProjectClosed,
+  isHierarchyProjectDelayed,
+  isHierarchyProjectLost,
+  matchesProjectSalesFilter,
+  matchesProjectSearchQuery,
+  matchesProjectStageFilter,
+  matchesProjectStatusFilter,
+} from "@/lib/project-rollup";
 import { formatTotalAmount } from "@/lib/currency";
 import { useCurrencyStore } from "@/stores/useCurrencyStore";
 import { useViewsStore } from "@/stores/useViewsStore";
@@ -42,15 +53,12 @@ const STAGE_FILTER_OPTIONS = [
 const STATUS_FILTER_OPTIONS = [
   { value: "", label: "全部狀態" },
   { value: "RED", label: "🔴 逾期卡關" },
+  { value: "YELLOW", label: "🟡 即將到期" },
   { value: "GREEN", label: "🟢 進度正常" },
+  { value: "GRAY", label: "⚪ 需追蹤 / 未排定" },
   { value: "BILLED", label: "🏁 已結案" },
   { value: "LOST", label: "⚪ 流標" },
 ];
-
-function checkIsClosed(p: ProjectWithMilestonesDTO): boolean {
-  if (p.currentStage === "BILLED" || p.currentStage === "CLOSED" || p.currentStage === "DONE") return true;
-  return Boolean(p.milestones?.some((m) => m.stageCode === "7-2" && m.status === "COMPLETED"));
-}
 
 const EMPTY_PROJECTS: ProjectWithMilestonesDTO[] = [];
 const EMPTY_TASKS: TaskDTO[] = [];
@@ -97,11 +105,15 @@ export default function VisualViewsPage() {
   const loading = viewsLoading && !viewsData;
   const loadError = viewsError instanceof Error ? viewsError.message : "";
 
-  // 動態負責業務清單
+  // 動態負責業務清單（含多期分期子案負責業務）
   const salesOptions = useMemo(() => {
     const reps = new Set<string>();
+    const addRep = (name?: string | null) => {
+      if (name && name !== "未指定" && name !== "未指派") reps.add(name);
+    };
     projects.forEach((p) => {
-      if (p.salesRepName && p.salesRepName !== "未指定" && p.salesRepName !== "未指派") reps.add(p.salesRepName);
+      addRep(p.salesRepName);
+      p.phases?.forEach((ph) => addRep(ph.salesRepName));
     });
     return Array.from(reps).sort((a, b) => a.localeCompare(b, "zh-TW"));
   }, [projects]);
@@ -115,72 +127,85 @@ export default function VisualViewsPage() {
     return Array.from(types).sort();
   }, [projects]);
 
-  // 過濾案場核心邏輯
+  // 過濾案場核心邏輯（統一多期母子階層口徑）
   const filteredProjects = useMemo(() => {
     return projects.filter((p) => {
-      const isClosed = checkIsClosed(p);
-
       // 1. 階段篩選
-      if (stageFilter === "ACTIVE") {
-        if (p.currentStage === "LOST" || isClosed || p.currentStage === "BILLED" || p.currentStage === "CLOSED") return false;
-      } else if (stageFilter === "BILLED" || stageFilter === "CLOSED") {
-        if (!isClosed && p.currentStage !== "BILLED" && p.currentStage !== "CLOSED") return false;
-      } else if (stageFilter === "LOST") {
-        if (p.currentStage !== "LOST") return false;
-      } else if (stageFilter) {
-        if (!matchesStage(p.currentStage, stageFilter)) return false;
-      }
+      if (!matchesProjectStageFilter(p, stageFilter)) return false;
 
-      // 2. 狀態燈號篩選
-      if (statusFilter === "RED") {
-        if (!p.isDelayed || p.currentStage === "LOST" || isClosed) return false;
-      } else if (statusFilter === "GREEN") {
-        if (p.isDelayed || p.currentStage === "LOST" || isClosed) return false;
-      } else if (statusFilter === "BILLED" || statusFilter === "CLOSED") {
-        if (!isClosed) return false;
-      } else if (statusFilter === "LOST") {
-        if (p.currentStage !== "LOST") return false;
-      }
+      // 2. 狀態燈號篩選（區分 逾期 / 即將到期 / 正常 / 需追蹤 / 已結案 / 流標）
+      if (!matchesProjectStatusFilter(p, statusFilter)) return false;
 
       // 3. 負責業務
-      if (salesFilter && p.salesRepName !== salesFilter) {
-        return false;
-      }
+      if (!matchesProjectSalesFilter(p, salesFilter)) return false;
 
       // 4. 客戶類型
       if (typeFilter && p.customerType !== typeFilter) return false;
 
-      // 5. 關鍵字搜尋 (案場名稱 / 業主名稱 / 案場地址 / 負責業務)
-      if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase();
-        const matchName = p.projectName.toLowerCase().includes(q);
-        const matchCustomer = p.customerName.toLowerCase().includes(q);
-        const matchAddress = p.siteAddress?.toLowerCase().includes(q);
-        const matchSales = p.salesRepName?.toLowerCase().includes(q);
-        if (!matchName && !matchCustomer && !matchAddress && !matchSales) return false;
-      }
+      // 5. 關鍵字搜尋 (案場名稱 / 業主名稱 / 案場地址 / 負責業務，含分期子案)
+      if (!matchesProjectSearchQuery(p, searchQuery)) return false;
 
       return true;
     });
   }, [projects, stageFilter, statusFilter, salesFilter, typeFilter, searchQuery]);
 
-  // 過濾任務列表 (與過濾後的案場連動)
-  const filteredProjectIds = useMemo(() => new Set(filteredProjects.map((p) => p.id)), [filteredProjects]);
+  // 過濾任務列表 (含母案與底下所有分期子案的待辦)
+  const filteredProjectIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const p of filteredProjects) {
+      ids.add(p.id);
+      p.phases?.forEach((ph) => ids.add(ph.id));
+    }
+    return ids;
+  }, [filteredProjects]);
   const filteredTasks = useMemo(() => tasks.filter((t) => filteredProjectIds.has(t.projectId)), [tasks, filteredProjectIds]);
 
-  // 篩選結果報價總額
+  // 篩選結果報價總額（多期母案自動彙總各期報價）
   const totalFilteredAmount = useMemo(() => {
-    return filteredProjects.reduce(
-      (sum, p) => sum + (p.quoteAmount ?? p.estimatedBudget ?? 0),
-      0
-    );
+    return filteredProjects.reduce((sum, p) => sum + getEffectiveProjectQuote(p), 0);
   }, [filteredProjects]);
 
-  // 篩選統計細項
-  const activeCount = useMemo(() => filteredProjects.filter((p) => p.currentStage !== "LOST" && !checkIsClosed(p)).length, [filteredProjects]);
-  const delayedCount = useMemo(() => filteredProjects.filter((p) => p.isDelayed && p.currentStage !== "LOST" && !checkIsClosed(p)).length, [filteredProjects]);
-  const closedCount = useMemo(() => filteredProjects.filter(checkIsClosed).length, [filteredProjects]);
-  const lostCount = useMemo(() => filteredProjects.filter((p) => p.currentStage === "LOST").length, [filteredProjects]);
+  // 篩選統計細項（互不重疊：進行中 / 已結案 / 流標）
+  const activeCount = useMemo(
+    () =>
+      filteredProjects.filter(
+        (p) => !isHierarchyProjectLost(p) && !isHierarchyProjectClosed(p)
+      ).length,
+    [filteredProjects]
+  );
+  const delayedCount = useMemo(
+    () => filteredProjects.filter((p) => isHierarchyProjectDelayed(p)).length,
+    [filteredProjects]
+  );
+  const dueSoonCount = useMemo(
+    () =>
+      filteredProjects.filter(
+        (p) =>
+          !isHierarchyProjectLost(p) &&
+          !isHierarchyProjectClosed(p) &&
+          !isHierarchyProjectDelayed(p) &&
+          getHierarchyProjectVisualTrafficLight(p).color === "YELLOW"
+      ).length,
+    [filteredProjects]
+  );
+  const pausedCount = useMemo(
+    () =>
+      filteredProjects.filter(
+        (p) =>
+          !isHierarchyProjectLost(p) &&
+          !isHierarchyProjectClosed(p) &&
+          getHierarchyProjectVisualTrafficLight(p).color === "GRAY"
+      ).length,
+    [filteredProjects]
+  );
+  const closedCount = useMemo(
+    () => filteredProjects.filter((p) => isHierarchyProjectClosed(p)).length,
+    [filteredProjects]
+  );
+  const lostCount = useMemo(
+    () => filteredProjects.filter((p) => isHierarchyProjectLost(p)).length,
+    [filteredProjects]
+  );
 
   const activeFilterCount = [
     searchQuery.trim(),
@@ -379,6 +404,12 @@ export default function VisualViewsPage() {
             <span className="text-emerald-700">進行中 {activeCount} 案</span>
             {delayedCount > 0 && (
               <span className="text-red-700 font-bold">🔴 逾期卡關 {delayedCount} 案</span>
+            )}
+            {dueSoonCount > 0 && (
+              <span className="text-amber-700 font-bold">🟡 即將到期 {dueSoonCount} 案</span>
+            )}
+            {pausedCount > 0 && (
+              <span className="text-slate-600 font-semibold">⚪ 需追蹤 {pausedCount} 案</span>
             )}
             <span className="text-teal-700">🏁 已結案 {closedCount} 案</span>
             {lostCount > 0 && (

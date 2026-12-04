@@ -24,13 +24,14 @@ import { isAssignableRole } from "@/lib/page-access";
 import { formatNTD, formatTotalAmount } from "@/lib/currency";
 import { useCurrencyStore } from "@/stores/useCurrencyStore";
 import { getTaskScheduleStatus } from "@/lib/schedule-engine";
+import { matchesProjectSearchQuery, matchesProjectStageFilter } from "@/lib/project-rollup";
 import type {
   ApiResponse,
   TaskDTO,
   WorkbenchDashboardDTO,
   WorkbenchProjectDTO,
 } from "@/types/dto";
-import { useWorkbenchQuery, useCustomersQuery, useUsersQuery, useColumnConfigQuery, QUERY_KEYS } from "@/hooks/useQueries";
+import { useWorkbenchQuery, useCustomersQuery, useUsersQuery, useColumnConfigQuery, useSessionQuery, QUERY_KEYS } from "@/hooks/useQueries";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -51,8 +52,10 @@ const DEFAULT_USER = { id: "", name: "使用者", role: "SALES" };
 
 export default function SalesWorkbenchPage() {
   const queryClient = useQueryClient();
+  const { data: sessionUser } = useSessionQuery();
   const { data: workbenchData, isLoading: workbenchLoading } = useWorkbenchQuery();
-  const { data: customers = [] } = useCustomersQuery();
+  const canViewCustomers = Boolean(sessionUser?.accessiblePages?.includes("customers"));
+  const { data: customers = [] } = useCustomersQuery(canViewCustomers);
   const { data: users = [] } = useUsersQuery();
   const { data: columnConfig = DEFAULT_PROJECT_COLUMNS } = useColumnConfigQuery();
 
@@ -134,34 +137,18 @@ export default function SalesWorkbenchPage() {
     }
   };
 
-  // 預定進場日與狀態排序
-  // 過濾邏輯：預設排除已流標/立帳 (stageFilter === "ACTIVE")
+  // 進場日與狀態排序
+  // 過濾邏輯：預設排除已流標/立帳 (stageFilter === "ACTIVE")，支援多期母子階層
   const filteredProjects = useMemo(() => {
     return projects.filter((p) => {
-      let match = true;
-      if (stageFilter === "ACTIVE") {
-        if (p.currentStage === "LOST" || p.isClosed || p.currentStage === "BILLED" || p.currentStage === "CLOSED") match = false;
-      } else if (stageFilter === "BILLED" || stageFilter === "CLOSED") {
-        if (!p.isClosed && p.currentStage !== "BILLED" && p.currentStage !== "CLOSED") match = false;
-      } else if (stageFilter) {
-        if (p.currentStage !== stageFilter) match = false;
-      }
+      if (!matchesProjectStageFilter(p, stageFilter)) return false;
+
       const projectStatus = p.currentStage === "LOST" ? "LOST" : p.trafficLight.color;
-      if (statusFilter && projectStatus !== statusFilter) match = false;
+      if (statusFilter && projectStatus !== statusFilter) return false;
 
-      if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase();
-        const mProject = p.projectName?.toLowerCase().includes(q);
-        const mCustomer = p.customerName?.toLowerCase().includes(q);
-        const mAddress = p.siteAddress?.toLowerCase().includes(q);
-        const mSales = p.salesRepName?.toLowerCase().includes(q);
-        const mAssistant = p.salesAssistantName?.toLowerCase().includes(q);
-        if (!mProject && !mCustomer && !mAddress && !mSales && !mAssistant) {
-          match = false;
-        }
-      }
+      if (!matchesProjectSearchQuery(p, searchQuery)) return false;
 
-      return match;
+      return true;
     });
   }, [projects, stageFilter, statusFilter, searchQuery]);
 

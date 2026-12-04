@@ -13,7 +13,7 @@ import {
 import type { ProjectMilestoneItem } from "@/lib/constants";
 import { BadRequestError, ConflictError } from "@/lib/errors";
 
-const { mockTx, mockGetUserFromRequest, mockGetRolePages } = vi.hoisted(() => ({
+const { mockTx, mockGetUserFromRequest, mockGetRolePages, mockCanUserAccessPath } = vi.hoisted(() => ({
   mockTx: {
     $queryRaw: vi.fn(),
     $executeRaw: vi.fn(),
@@ -42,6 +42,7 @@ const { mockTx, mockGetUserFromRequest, mockGetRolePages } = vi.hoisted(() => ({
   },
   mockGetUserFromRequest: vi.fn(),
   mockGetRolePages: vi.fn(),
+  mockCanUserAccessPath: vi.fn(),
 }));
 
 vi.mock("@/lib/prisma", () => ({
@@ -91,6 +92,7 @@ vi.mock("@/lib/access-control", async (importOriginal) => {
     ...actual,
     getUserFromRequest: mockGetUserFromRequest,
     getRolePages: mockGetRolePages,
+    canUserAccessPath: mockCanUserAccessPath,
   };
 });
 
@@ -186,6 +188,7 @@ describe("對圖強制設定預定出貨、生產自動轉入出貨與回退邊�
     mockTx.salesTask.updateMany.mockResolvedValue({ count: 1 });
     mockTx.salesTask.deleteMany.mockResolvedValue({ count: 1 });
     mockGetRolePages.mockResolvedValue(["workbench", "projects", "milestone_reorder"]);
+    mockCanUserAccessPath.mockResolvedValue(true);
   });
 
   it("標籤與常數定義：5-1 顯示為「預定出貨」、4-5 提示指定預定出貨日期、5-2 維持「預定完成」", () => {

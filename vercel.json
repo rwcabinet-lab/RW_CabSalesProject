@@ -1,0 +1,8 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/settle-production",
+      "schedule": "0 16 * * *"
+    }
+  ]
+}

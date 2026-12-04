@@ -40,6 +40,83 @@ import type {
 import { ConfigService } from "./config-service";
 import { dateOnlyValue, milestoneInclude } from "./shared";
 
+export const PRODUCTION_AUTO_SETTLE_LAST_RUN_KEY = "production_auto_settle_last_run";
+
+interface ProductionAutoSettleState {
+  dateKey: string;
+  lastRunAt: string;
+  candidateCount: number;
+  transitionedCount: number;
+  source: "cron" | "scheduler" | "manual" | "fallback";
+}
+
+const globalForProdSettle = globalThis as unknown as {
+  lastProductionSettleDateKey?: string;
+  activeProductionSettlePromise?: Promise<{
+    dateKey: string;
+    candidateCount: number;
+    transitionedProjectIds: string[];
+    skippedBecauseAlreadySettled: boolean;
+  }>;
+};
+
+/** 取得台灣指定日期結束對應的 UTC 上界（YYYY-MM-DD 23:59:59.999 +08:00 === YYYY-MM-DDT15:59:59.999Z） */
+export function getTaiwanEndOfDayUtc(dateKey: string): Date {
+  return new Date(`${dateKey.slice(0, 10)}T15:59:59.999Z`);
+}
+
+/** 重設程序內當日結算快取（供自動化測試使用） */
+export function resetProductionAutoSettleCacheForTest(): void {
+  globalForProdSettle.lastProductionSettleDateKey = undefined;
+  globalForProdSettle.activeProductionSettlePromise = undefined;
+}
+
+async function readProductionAutoSettleState(): Promise<ProductionAutoSettleState | null> {
+  const appConfigDelegate = (prisma as unknown as {
+    appConfig?: { findUnique?: typeof prisma.appConfig.findUnique };
+  }).appConfig;
+  if (typeof appConfigDelegate?.findUnique !== "function") return null;
+
+  try {
+    const row = await appConfigDelegate.findUnique({
+      where: { key: PRODUCTION_AUTO_SETTLE_LAST_RUN_KEY },
+    });
+    if (!row?.value) return null;
+    const parsed = JSON.parse(row.value) as Partial<ProductionAutoSettleState>;
+    if (typeof parsed.dateKey === "string") {
+      return {
+        dateKey: parsed.dateKey,
+        lastRunAt: typeof parsed.lastRunAt === "string" ? parsed.lastRunAt : "",
+        candidateCount: typeof parsed.candidateCount === "number" ? parsed.candidateCount : 0,
+        transitionedCount: typeof parsed.transitionedCount === "number" ? parsed.transitionedCount : 0,
+        source: parsed.source || "cron",
+      };
+    }
+  } catch {
+    // 忽略異常紀錄，允許重新執行當日結算
+  }
+  return null;
+}
+
+async function writeProductionAutoSettleState(state: ProductionAutoSettleState): Promise<void> {
+  globalForProdSettle.lastProductionSettleDateKey = state.dateKey;
+  const appConfigDelegate = (prisma as unknown as {
+    appConfig?: { upsert?: typeof prisma.appConfig.upsert };
+  }).appConfig;
+  if (typeof appConfigDelegate?.upsert !== "function") return;
+
+  try {
+    const stringValue = JSON.stringify(state);
+    await appConfigDelegate.upsert({
+      where: { key: PRODUCTION_AUTO_SETTLE_LAST_RUN_KEY },
+      create: { id: PRODUCTION_AUTO_SETTLE_LAST_RUN_KEY, key: PRODUCTION_AUTO_SETTLE_LAST_RUN_KEY, value: stringValue },
+      update: { value: stringValue },
+    });
+  } catch (error) {
+    console.error("Failed to persist production auto-settle state:", error);
+  }
+}
+
 type MilestoneRowWithRelations = {
   id: string;
   projectId: string;
@@ -302,11 +379,143 @@ export const MilestoneService = {
     );
   },
 
+  /**
+   * 每日批次檢核全廠 5-1【生產】已達「預定出貨」台灣時間凌晨 00:00（plannedDueDate <= 今日）之案件並自動轉入 5-2【出貨】：
+   * - 利用 project_milestones 的 (status, plannedDueDate) 複合索引精準定位到期案件，避免每次掃描全廠資料表
+   * - 供每日凌晨排程 Cron 與啟動備援統一呼叫
+   */
+  async settleAllDueProductionMilestones(
+    currentDate: Date = new Date(),
+    source: "cron" | "scheduler" | "manual" | "fallback" = "cron",
+    options?: { force?: boolean },
+  ): Promise<{
+    dateKey: string;
+    candidateCount: number;
+    transitionedProjectIds: string[];
+    skippedBecauseAlreadySettled: boolean;
+  }> {
+    const todayStr = getTaiwanDateString(currentDate);
+    if (!options?.force && globalForProdSettle.activeProductionSettlePromise) {
+      return globalForProdSettle.activeProductionSettlePromise;
+    }
+
+    const executeBatch = async () => {
+      if (!options?.force && source === "fallback") {
+        if (globalForProdSettle.lastProductionSettleDateKey === todayStr) {
+          return {
+            dateKey: todayStr,
+            candidateCount: 0,
+            transitionedProjectIds: [],
+            skippedBecauseAlreadySettled: true,
+          };
+        }
+        const persisted = await readProductionAutoSettleState();
+        if (persisted?.dateKey === todayStr) {
+          globalForProdSettle.lastProductionSettleDateKey = todayStr;
+          return {
+            dateKey: todayStr,
+            candidateCount: 0,
+            transitionedProjectIds: [],
+            skippedBecauseAlreadySettled: true,
+          };
+        }
+      }
+
+      const milestoneDelegate = (prisma as unknown as {
+        projectMilestone?: { findMany?: typeof prisma.projectMilestone.findMany };
+      }).projectMilestone;
+      if (typeof milestoneDelegate?.findMany !== "function") {
+        return {
+          dateKey: todayStr,
+          candidateCount: 0,
+          transitionedProjectIds: [],
+          skippedBecauseAlreadySettled: false,
+        };
+      }
+
+      const cutoffUtc = getTaiwanEndOfDayUtc(todayStr);
+      const dueRows = await milestoneDelegate.findMany({
+        where: {
+          stageCode: "5-1",
+          status: { in: [MilestoneStatus.IN_PROGRESS, MilestoneStatus.OVERDUE] },
+          plannedDueDate: { lte: cutoffUtc },
+          project: {
+            currentStage: { notIn: [ProjectStage.LOST, ProjectStage.WRAP_UP] },
+          },
+        },
+        select: { projectId: true },
+        distinct: ["projectId"],
+      });
+
+      const candidateIds = Array.isArray(dueRows)
+        ? dueRows
+            .map((r) => r.projectId)
+            .filter((id): id is string => Boolean(id))
+        : [];
+      const transitionedProjectIds: string[] = [];
+
+      if (candidateIds.length > 0) {
+        const candidateMilestones = await milestoneDelegate.findMany({
+          where: { projectId: { in: candidateIds } },
+          include: milestoneInclude,
+          orderBy: { stageOrder: "asc" },
+        });
+        const byProject = new Map<string, ProjectMilestoneItem[]>();
+        for (const m of Array.isArray(candidateMilestones) ? candidateMilestones : []) {
+          const list = byProject.get(m.projectId) || [];
+          list.push(mapMilestoneRowToItem(m));
+          byProject.set(m.projectId, list);
+        }
+
+        await Promise.all(
+          Array.from(byProject.entries()).map(async ([pid, list]) => {
+            const res = await MilestoneService.settleSingleProjectDueProduction(pid, list, currentDate);
+            if (res.transitioned) {
+              transitionedProjectIds.push(pid);
+            }
+          }),
+        );
+      }
+
+      await writeProductionAutoSettleState({
+        dateKey: todayStr,
+        lastRunAt: new Date().toISOString(),
+        candidateCount: candidateIds.length,
+        transitionedCount: transitionedProjectIds.length,
+        source,
+      });
+
+      return {
+        dateKey: todayStr,
+        candidateCount: candidateIds.length,
+        transitionedProjectIds,
+        skippedBecauseAlreadySettled: false,
+      };
+    };
+
+    const promise = executeBatch().finally(() => {
+      if (globalForProdSettle.activeProductionSettlePromise === promise) {
+        globalForProdSettle.activeProductionSettlePromise = undefined;
+      }
+    });
+    globalForProdSettle.activeProductionSettlePromise = promise;
+    return promise;
+  },
+
   async getMilestonesByProjectIds(
     projectIds?: string[],
     currentDate: Date = new Date(),
   ): Promise<Record<string, ProjectMilestoneItem[]>> {
     if (projectIds && projectIds.length === 0) return {};
+
+    // 多案場總覽查詢：先以每日一次的索引式批次檢查確保當日 5-1 已結算，避免每次開啟總表對全廠案件逐案掃描
+    const isSingleProjectLookup = Boolean(projectIds && projectIds.length === 1);
+    if (!isSingleProjectLookup) {
+      await MilestoneService.settleAllDueProductionMilestones(currentDate, "fallback").catch((err) => {
+        console.error("Fallback daily production settle check failed:", err);
+      });
+    }
+
     const ms = await prisma.projectMilestone.findMany({
       ...(projectIds ? { where: { projectId: { in: projectIds } } } : {}),
       include: milestoneInclude,
@@ -318,13 +527,23 @@ export const MilestoneService = {
       list.push(mapMilestoneRowToItem(m));
       result[m.projectId] = list;
     }
-    const entries = await Promise.all(
-      Object.entries(result).map(async ([pid, list]) => {
-        const settled = await MilestoneService.settleSingleProjectDueProduction(pid, list, currentDate);
-        return [pid, settled.milestones] as const;
-      }),
-    );
-    return Object.fromEntries(entries);
+
+    if (isSingleProjectLookup) {
+      const entries = await Promise.all(
+        Object.entries(result).map(async ([pid, list]) => {
+          const settled = await MilestoneService.settleSingleProjectDueProduction(pid, list, currentDate);
+          return [pid, settled.milestones] as const;
+        }),
+      );
+      return Object.fromEntries(entries);
+    }
+
+    const evaluatedResult: Record<string, ProjectMilestoneItem[]> = {};
+    for (const [pid, list] of Object.entries(result)) {
+      const isLost = list.some((m) => m.stageCode === "X-2" && m.status === "COMPLETED");
+      evaluatedResult[pid] = ScheduleEngine.evaluateMilestones(list, currentDate, isLost).milestones;
+    }
+    return evaluatedResult;
   },
 
   async getMilestonesByProjectId(projectId: string): Promise<ProjectMilestoneItem[]> {

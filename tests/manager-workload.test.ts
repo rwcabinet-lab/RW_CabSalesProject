@@ -269,6 +269,7 @@ describe("人員案場負載統計 (computeSalesWorkload)", () => {
         createdAt: new Date(),
         updatedAt: new Date(),
       });
+      vi.spyOn(accessControl, "canUserAccessPath").mockResolvedValue(true);
 
       vi.spyOn(DataService, "getProjects").mockResolvedValue([
         // 1. 進行中一般案場 (應計入)

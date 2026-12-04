@@ -31,6 +31,7 @@ vi.mock("@/lib/prisma", () => ({
       create: vi.fn(),
       updateMany: vi.fn(),
     },
+    $queryRaw: vi.fn(),
     $transaction: vi.fn((callback) => callback(prisma)),
   },
 }));
@@ -144,6 +145,11 @@ describe("案件分期架構與業務邏輯 (Project Phasing & Hierarchy)", () =
         quoteAmount: 600000,
       });
 
+      expect(prisma.$transaction).toHaveBeenCalledWith(
+        expect.any(Function),
+        { maxWait: 10000, timeout: 25000 }
+      );
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
       expect(prisma.project.create).toHaveBeenCalledTimes(1);
       expect(prisma.projectMilestone.updateMany).toHaveBeenCalledWith({
         where: { projectId: "master-1" },
@@ -161,6 +167,7 @@ describe("案件分期架構與業務邏輯 (Project Phasing & Hierarchy)", () =
           unitCount: null,
           estimatedBudget: null,
           expectedDate: null,
+          isDelayed: false,
         },
       });
       expect(result.id).toBe("phase-1");
@@ -206,6 +213,11 @@ describe("案件分期架構與業務邏輯 (Project Phasing & Hierarchy)", () =
         phaseName: "第 3 期：公設景觀",
       });
 
+      expect(prisma.$transaction).toHaveBeenCalledWith(
+        expect.any(Function),
+        { maxWait: 10000, timeout: 25000 }
+      );
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
       expect(prisma.project.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -386,6 +398,142 @@ describe("案件分期架構與業務邏輯 (Project Phasing & Hierarchy)", () =
       expect(prisma.salesTask.create).toHaveBeenCalledTimes(1);
       expect(updated?.billingDate).toBe("2026-12-28");
       expect(updated?.quoteAmount).toBe(260000);
+    });
+
+    it("addProjectPhase 應拒絕從分期子案再拆立分期，並拒絕指派管理員或理級主管", async () => {
+      vi.mocked(prisma.project.findUnique).mockResolvedValueOnce({
+        id: "phase-1",
+        parentId: "master-1",
+        phases: [],
+        milestones: [],
+      } as any);
+
+      await expect(
+        ProjectService.addProjectPhase("phase-1", { phaseName: "第 1 期" }),
+      ).rejects.toThrow("分期子案不可再拆立分期");
+
+      vi.mocked(prisma.project.findUnique).mockResolvedValueOnce({
+        id: "master-1",
+        parentId: null,
+        salesRepId: "sales-1",
+        phases: [],
+        milestones: [],
+      } as any);
+      vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({ role: "ADMIN" } as any);
+
+      await expect(
+        ProjectService.addProjectPhase("master-1", {
+          phaseName: "第 1 期",
+          salesRepId: "admin-1",
+        }),
+      ).rejects.toThrow("不可指派管理者或理級主管為主責業務");
+    });
+
+    it("updateProject 清空已填欄位時應一併清除 DB 欄位、estimatedBudget 與未完成進場排程", async () => {
+      vi.mocked(prisma.project.findUnique).mockResolvedValueOnce({
+        salesRepId: "sales-1",
+        expectedDate: new Date("2026-12-20T00:00:00.000Z"),
+        cost: 200000,
+        quoteAmount: 350000,
+        parentId: null,
+        customer: { customerType: "DESIGN_COMPANY" },
+        _count: { phases: 0, milestones: 28 },
+        milestones: [
+          {
+            id: "ms-6-1",
+            stageCode: "6-1",
+            status: MilestoneStatus.PENDING,
+            plannedDueDate: new Date("2026-12-25T00:00:00.000Z"),
+            actualDueDate: null,
+            attachments: JSON.stringify({ installDays: 5 }),
+          },
+          {
+            id: "ms-7-2",
+            stageCode: "7-2",
+            status: MilestoneStatus.PENDING,
+            plannedDueDate: new Date("2027-01-10T00:00:00.000Z"),
+            actualDueDate: null,
+            attachments: null,
+          },
+        ],
+      } as any);
+      vi.mocked(prisma.projectMilestone.findMany).mockResolvedValueOnce([
+        {
+          id: "ms-6-1",
+          stageCode: "6-1",
+          status: MilestoneStatus.PENDING,
+          stageOrder: 22,
+          plannedDueDate: new Date("2026-12-25T00:00:00.000Z"),
+          attachments: JSON.stringify({ installDays: 5 }),
+        },
+      ] as any);
+      vi.mocked(prisma.project.update).mockResolvedValueOnce({
+        id: "proj-clear",
+        projectName: "清空欄位測試案",
+        customerId: "cust-1",
+        siteAddress: "台中市西屯區",
+        siteCondition: null,
+        salesRepId: "sales-1",
+        salesAssistantId: null,
+        currentStage: ProjectStage.PROPOSAL,
+        isDelayed: false,
+        expectedDate: null,
+        estimatedBudget: null,
+        unitCount: null,
+        cost: null,
+        quoteAmount: null,
+        parentId: null,
+        phaseNumber: null,
+        phaseName: null,
+        customer: {
+          name: "大雅設計",
+          customerType: "DESIGN_COMPANY",
+          defaultDiscount: 1,
+          salesRepId: "sales-1",
+          salesRep: { name: "王業務" },
+        },
+        salesRep: { id: "sales-1", name: "王業務" },
+        salesAssistant: null,
+      } as any);
+
+      const updated = await ProjectService.updateProject("proj-clear", {
+        siteCondition: null,
+        expectedDate: null,
+        billingDate: null,
+        unitCount: null,
+        cost: null,
+        quoteAmount: null,
+      });
+
+      expect(prisma.project.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: "proj-clear" },
+          data: expect.objectContaining({
+            siteCondition: null,
+            expectedDate: null,
+            unitCount: null,
+            cost: null,
+            quoteAmount: null,
+            estimatedBudget: null,
+          }),
+        }),
+      );
+      expect(prisma.projectMilestone.update).toHaveBeenCalledWith({
+        where: { id: "ms-6-1" },
+        data: {
+          plannedDueDate: null,
+          attachments: JSON.stringify({ installDays: 5 }),
+        },
+      });
+      expect(prisma.projectMilestone.update).toHaveBeenCalledWith({
+        where: { id: "ms-7-2" },
+        data: { plannedDueDate: null },
+      });
+      expect(updated?.expectedDate).toBeUndefined();
+      expect(updated?.billingDate).toBeUndefined();
+      expect(updated?.unitCount).toBeUndefined();
+      expect(updated?.cost).toBeUndefined();
+      expect(updated?.quoteAmount).toBeUndefined();
     });
   });
 });

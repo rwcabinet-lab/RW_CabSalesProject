@@ -2,11 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { DataService } from "@/lib/data-service";
 import { ScheduleEngine } from "@/lib/schedule-engine";
 import { MILESTONE_STAGE_LABELS, resolveBillingInfoFromMilestones, resolveInstallDaysFromMilestones } from "@/lib/constants";
-import { getUserFromRequest } from "@/lib/access-control";
+import { canUserAccessPath, getUserFromRequest } from "@/lib/access-control";
 import { handleApiError } from "@/lib/errors";
 import { computeSalesWorkload } from "@/lib/manager-workload";
-
-const MANAGER_ROLES = ["ADMIN", "LEVEL_MANAGER", "SALES_MANAGER"];
+import { getConcreteProjects, rollupParentProjectFields } from "@/lib/project-rollup";
 
 export const dynamic = "force-dynamic";
 
@@ -25,8 +24,9 @@ export async function GET(req: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "請先登入" }, { status: 401 });
     }
-    if (!MANAGER_ROLES.includes(user.role)) {
-      return NextResponse.json({ error: "僅主管層級可查閱營運總覽資料" }, { status: 403 });
+    const allowed = await canUserAccessPath(user.id, "/api/dashboard/manager", "GET");
+    if (!allowed) {
+      return NextResponse.json({ error: "目前權限無法查閱營運總覽資料" }, { status: 403 });
     }
 
     const [projects, allTasks, milestonesByProject, allUsers] = await Promise.all([
@@ -71,27 +71,28 @@ export async function GET(req: NextRequest) {
       );
     };
 
-    // 1. KPI 計算（進行中總案場數排除已結案、已流標與多期母案彙總容器）
-    const parentProjectIds = new Set(
-      projects.map((p) => p.parentId).filter((id): id is string => Boolean(id))
-    );
-    const totalProjects = projects.filter(
-      (p) => !parentProjectIds.has(p.id) && !isProjectLost(p) && !isProjectClosed(p)
+    // 1. KPI 計算（排除多期母案彙總容器，避免母案與分期重複計數或殘留母案狀態干擾統計）
+    const concreteProjects = getConcreteProjects(projects);
+    const totalProjects = concreteProjects.filter(
+      (p) => !isProjectLost(p) && !isProjectClosed(p)
     ).length;
-    const delayedCount = projects.filter(isProjectDelayed).length;
+    const delayedCount = concreteProjects.filter(isProjectDelayed).length;
 
     let signedTotal = 0;
     let contractedCount = 0;
-    for (const p of projects) {
+    for (const p of concreteProjects) {
       if (isProjectContractSigned(p)) {
         contractedCount++;
         signedTotal += p.quoteAmount || p.estimatedBudget || 0;
       }
     }
-    const conversionRate = projects.length > 0 ? Math.round((contractedCount / projects.length) * 100) : 0;
+    const conversionRate =
+      concreteProjects.length > 0
+        ? Math.round((contractedCount / concreteProjects.length) * 100)
+        : 0;
 
-    // 2. 時程警示清單
-    const alertList = projects
+    // 2. 時程警示清單（僅列具體案場與分期，排除母案容器）
+    const alertList = concreteProjects
       .filter(isProjectDelayed)
       .map((p) => {
         const milestones = milestonesByProject[p.id] || [];
@@ -182,7 +183,7 @@ export async function GET(req: NextRequest) {
         salesRepId: p.salesRepId || null,
         salesRepName: p.salesRepName || p.customerSalesRepName,
         salesAssistantId: p.salesAssistantId || null,
-        salesAssistantName: p.currentStage === "LOST" ? null : activeMilestone?.assignedToName || null,
+        salesAssistantName: p.salesAssistantName || null,
         isDelayed: p.currentStage === "LOST" ? false : isDelayed,
         isClosed,
         trafficLight: p.currentStage === "LOST"
@@ -247,46 +248,18 @@ export async function GET(req: NextRequest) {
         childPhases.sort((a, b) => (a.phaseNumber || 0) - (b.phaseNumber || 0));
 
         if (childPhases.length > 0) {
-          const totalQuote = childPhases.reduce((sum, c) => sum + (Number(c.quoteAmount) || Number(c.totalAmount) || 0), 0);
-          const totalCost = childPhases.reduce((sum, c) => sum + (Number(c.cost) || 0), 0);
-          const totalUnits = childPhases.reduce((sum, c) => sum + (Number(c.unitCount) || 0), 0);
-
-          let rolledColor: "RED" | "YELLOW" | "GREEN" | "GRAY" = "GREEN";
-          let rolledLabel = "正常";
-          if (childPhases.some((c) => c.trafficLight.color === "RED")) {
-            rolledColor = "RED";
-            rolledLabel = "逾";
-          } else if (childPhases.some((c) => c.trafficLight.color === "YELLOW")) {
-            rolledColor = "YELLOW";
-            rolledLabel = "即將到期";
-          } else if (childPhases.every((c) => c.trafficLight.color === "GRAY")) {
-            rolledColor = "GRAY";
-            rolledLabel = "已結案";
-          }
-
-          const isAnyDelayed = childPhases.some((c) => c.isDelayed);
-          const isAllClosed = childPhases.every((c) => c.isClosed);
-          const upcomingDates = childPhases
-            .map((c) => c.expectedDate)
-            .filter(Boolean)
-            .sort();
-          const upcomingBillingDates = childPhases
-            .map((c) => c.billingDate)
-            .filter((d): d is string => Boolean(d))
-            .sort();
+          const rolled = rollupParentProjectFields(parent, childPhases);
+          const currentStageLabel =
+            rolled.currentStage === "LOST"
+              ? "流標"
+              : rolled.isClosed
+                ? "已結案"
+                : stageLabels[rolled.currentStage] || rolled.currentStage;
 
           return {
             ...parent,
-            quoteAmount: totalQuote,
-            totalAmount: totalQuote || null,
-            cost: totalCost,
-            unitCount: totalUnits,
-            isDelayed: isAnyDelayed,
-            isClosed: isAllClosed,
-            expectedDate: upcomingDates[0] || "",
-            billingDate: upcomingBillingDates[0] || "",
-            isBillingCompleted: childPhases.every((c) => c.isBillingCompleted),
-            trafficLight: { color: rolledColor, label: rolledLabel, daysDiff: 0 },
+            ...rolled,
+            currentStageLabel,
             phases: childPhases,
           };
         }
@@ -311,7 +284,7 @@ export async function GET(req: NextRequest) {
     const stageBottlenecks = sevenStages.map(({ stage, label, aliases }) => {
       let projectCount = 0;
       let stageDelayedCount = 0;
-      for (const p of projects) {
+      for (const p of concreteProjects) {
         if (aliases.includes(p.currentStage)) {
           projectCount++;
           if (isProjectDelayed(p)) {
@@ -364,8 +337,8 @@ export async function POST(req: NextRequest) {
   try {
     const user = await getUserFromRequest(req);
     if (!user) return NextResponse.json({ error: "請先登入" }, { status: 401 });
-    if (!MANAGER_ROLES.includes(user.role)) {
-      return NextResponse.json({ error: "僅主管可指派待辦任務" }, { status: 403 });
+    if (!(await canUserAccessPath(user.id, "/api/dashboard/manager", "POST"))) {
+      return NextResponse.json({ error: "目前權限無法指派待辦任務" }, { status: 403 });
     }
     const body = await req.json();
     const { projectId, assignedToId, subject, taskType, dueDatetime, priority } = body;
@@ -410,8 +383,8 @@ export async function PATCH(req: NextRequest) {
   try {
     const user = await getUserFromRequest(req);
     if (!user) return NextResponse.json({ error: "請先登入" }, { status: 401 });
-    if (!MANAGER_ROLES.includes(user.role)) {
-      return NextResponse.json({ error: "僅主管可修改指派待辦" }, { status: 403 });
+    if (!(await canUserAccessPath(user.id, "/api/dashboard/manager", "PATCH"))) {
+      return NextResponse.json({ error: "目前權限無法修改指派待辦" }, { status: 403 });
     }
     const body = await req.json();
     const { taskId, assignedToId, subject, priority, dueDatetime } = body;

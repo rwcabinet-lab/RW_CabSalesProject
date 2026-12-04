@@ -19,6 +19,9 @@ export async function GET(req: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "請先登入" }, { status: 401 });
     }
+    if (!(await canUserAccessPath(user.id, "/api/customers", "GET"))) {
+      return NextResponse.json({ error: "目前層級無權查閱客戶資料" }, { status: 403 });
+    }
 
     const customers = await DataService.getCustomers();
     return NextResponse.json(customers);
@@ -36,7 +39,7 @@ export async function POST(req: NextRequest) {
       user.role !== "SITE_ENGINEER" &&
       (await canUserAccessPath(user.id, "/api/customers", "POST"));
     if (!canCreate) {
-      return NextResponse.json({ error: "目前權限無法建立客戶主檔" }, { status: 403 });
+      return NextResponse.json({ error: "目前權限無法建立客戶資料" }, { status: 403 });
     }
 
     const sessionUserId = user.id;
@@ -101,6 +104,9 @@ export async function PATCH(req: NextRequest) {
   try {
     const user = await getUserFromRequest(req);
     if (!user) return NextResponse.json({ error: "請先登入" }, { status: 401 });
+    if (!(await canUserAccessPath(user.id, "/api/customers", "PATCH"))) {
+      return NextResponse.json({ error: "目前層級無權修改客戶資料" }, { status: 403 });
+    }
 
     const body = await req.json();
     const { id, name, customerType, taxId, phone, address, defaultDiscount, paymentTerms, salesRepId } = body;

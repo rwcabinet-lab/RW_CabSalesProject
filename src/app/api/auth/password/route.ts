@@ -1,22 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { loadUserAccessProfile } from "@/lib/access-control";
-import { DataService } from "@/lib/data-service";
 import { getVerifiedUserIdFromRequest } from "@/lib/session";
 import { handleApiError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import {
-  clearPasswordChanged,
   hashPassword,
-  markPasswordChanged,
-  PASSWORD_CHANGED_CONFIG_KEY,
   validateNewPassword,
   verifyPassword,
-  type PasswordChangedMap,
 } from "@/lib/password";
+import { getUserPasswordState, saveUserPasswordState } from "@/lib/password-store";
 import {
-  checkLoginRateLimit,
-  recordLoginFailure,
-  recordLoginSuccess,
+  checkLoginRateLimitPersistent,
+  recordLoginFailurePersistent,
+  recordLoginSuccessPersistent,
 } from "@/lib/rate-limiter";
 
 export async function POST(req: NextRequest) {
@@ -42,9 +38,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "新密碼與確認密碼不一致" }, { status: 400 });
     }
 
-    const passwords = await DataService.getAppConfig<Record<string, string>>("user_passwords", {});
-
-    // 管理員重設他人密碼
+    // 管理員重設他人密碼（獨立更新該使用者認證狀態，並解除該帳號可能殘留的失敗鎖定）
     if (targetUserId && targetUserId !== sessionUserId) {
       if (currentProfile.role !== "ADMIN") {
         return NextResponse.json({ error: "權限不足，僅系統管理員可重設他人密碼" }, { status: 403 });
@@ -60,23 +54,13 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "找不到目標使用者" }, { status: 404 });
       }
 
-      const nextPasswords = { ...passwords, [targetUser.id]: hashPassword(newPassword) };
-      if (targetUser.email !== targetUser.id && targetUser.email in nextPasswords) {
-        delete nextPasswords[targetUser.email];
-      }
-      await DataService.setAppConfig("user_passwords", nextPasswords);
-
-      // 管理員重設密碼後，清除該帳號的自主改密標記，促使其登入後重新變更密碼
-      const passwordChangedMap = await DataService.getAppConfig<PasswordChangedMap>(
-        PASSWORD_CHANGED_CONFIG_KEY,
-        {}
-      ).catch(() => ({} as PasswordChangedMap));
-      const nextChangedMap = clearPasswordChanged(
-        passwordChangedMap,
-        targetUser.id,
-        targetUser.email
-      );
-      await DataService.setAppConfig(PASSWORD_CHANGED_CONFIG_KEY, nextChangedMap);
+      await Promise.all([
+        saveUserPasswordState(targetUser.id, {
+          passwordHash: hashPassword(newPassword),
+          passwordChangedAt: null,
+        }),
+        recordLoginSuccessPersistent(targetUser.email),
+      ]);
 
       return NextResponse.json({ success: true, message: "密碼重設成功，下次登入即生效！" });
     }
@@ -87,7 +71,7 @@ export async function POST(req: NextRequest) {
       req.headers.get("x-real-ip") ||
       "127.0.0.1";
     const rateKey = `pw:${sessionUserId}`;
-    const rateLimit = checkLoginRateLimit(ipAddress, rateKey);
+    const rateLimit = await checkLoginRateLimitPersistent(ipAddress, rateKey);
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: rateLimit.error },
@@ -100,10 +84,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const currentStored = passwords[sessionUserId] || passwords[currentProfile.email];
-    const { valid } = verifyPassword(typeof oldPassword === "string" ? oldPassword : "", currentStored);
+    const authState = await getUserPasswordState(sessionUserId, currentProfile.email);
+    const { valid } = verifyPassword(typeof oldPassword === "string" ? oldPassword : "", authState.passwordHash);
     if (!valid) {
-      recordLoginFailure(rateKey);
+      await recordLoginFailurePersistent(rateKey);
       return NextResponse.json({ error: "目前密碼不正確" }, { status: 400 });
     }
 
@@ -111,23 +95,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "新密碼不可與目前密碼相同" }, { status: 400 });
     }
 
-    recordLoginSuccess(rateKey);
-    const nextPasswords = { ...passwords, [sessionUserId]: hashPassword(newPassword) };
-    if (currentProfile.email !== sessionUserId && currentProfile.email in nextPasswords) {
-      delete nextPasswords[currentProfile.email];
-    }
-    await DataService.setAppConfig("user_passwords", nextPasswords);
-
-    const passwordChangedMap = await DataService.getAppConfig<PasswordChangedMap>(
-      PASSWORD_CHANGED_CONFIG_KEY,
-      {}
-    ).catch(() => ({} as PasswordChangedMap));
-    const nextChangedMap = markPasswordChanged(
-      passwordChangedMap,
-      sessionUserId,
-      currentProfile.email
-    );
-    await DataService.setAppConfig(PASSWORD_CHANGED_CONFIG_KEY, nextChangedMap);
+    await Promise.all([
+      recordLoginSuccessPersistent(rateKey),
+      saveUserPasswordState(sessionUserId, {
+        passwordHash: hashPassword(newPassword),
+        passwordChangedAt: new Date().toISOString(),
+      }),
+    ]);
 
     return NextResponse.json({
       success: true,

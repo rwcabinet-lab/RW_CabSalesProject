@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DataService } from "@/lib/data-service";
 import { AUDIT_STAGE_CODES, parseInstallDaysInput } from "@/lib/constants";
-import { canUserAccessProject, getUserFromRequest, isManagerRole } from "@/lib/access-control";
+import { canUserAccessPath, canUserAccessProject, getUserFromRequest, isManagerRole } from "@/lib/access-control";
 import { handleApiError } from "@/lib/errors";
 
 export async function GET(req: NextRequest) {
@@ -13,6 +13,9 @@ export async function GET(req: NextRequest) {
         { error: hasCookie ? "登入已失效，請重新登入" : "請先登入" },
         { status: 401 }
       );
+    }
+    if (!(await canUserAccessPath(user.id, req.url, req.method))) {
+      return NextResponse.json({ error: "目前層級無權存取待辦任務" }, { status: 403 });
     }
 
     const { searchParams } = new URL(req.url);
@@ -60,6 +63,9 @@ export async function POST(req: NextRequest) {
   try {
     const user = await getUserFromRequest(req);
     if (!user) return NextResponse.json({ error: "請先登入" }, { status: 401 });
+    if (!(await canUserAccessPath(user.id, "/api/tasks", "POST"))) {
+      return NextResponse.json({ error: "目前層級無權新增待辦任務" }, { status: 403 });
+    }
 
     const body = await req.json();
     const { projectId, subject, taskType, dueDatetime, priority, assignedToId } = body;
@@ -124,6 +130,9 @@ export async function PATCH(req: NextRequest) {
         { error: hasCookie ? "登入已失效，請重新登入" : "請先登入" },
         { status: 401 }
       );
+    }
+    if (!(await canUserAccessPath(user.id, "/api/tasks", req.method))) {
+      return NextResponse.json({ error: "目前層級無權異動待辦任務" }, { status: 403 });
     }
 
     const body = await req.json();
@@ -233,6 +242,9 @@ export async function DELETE(req: NextRequest) {
         { error: hasCookie ? "登入已失效，請重新登入" : "請先登入" },
         { status: 401 }
       );
+    }
+    if (!(await canUserAccessPath(user.id, "/api/tasks", req.method))) {
+      return NextResponse.json({ error: "目前層級無權異動待辦任務" }, { status: 403 });
     }
 
     const body = await req.json();

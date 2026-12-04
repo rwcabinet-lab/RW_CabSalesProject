@@ -27,6 +27,11 @@ import { SectionHelpButton } from "@/components/common/SectionHelpButton";
 import { ColumnHeaderLabel } from "@/components/common/ColumnHeaderLabel";
 import { getTaiwanDateString, getTaskScheduleStatus } from "@/lib/schedule-engine";
 import { compareManagerOverviewProjects } from "@/lib/sort-utils";
+import {
+  matchesProjectSalesFilter,
+  matchesProjectSearchQuery,
+  matchesProjectStageFilter,
+} from "@/lib/project-rollup";
 import { usePinnedProjects, sortProjectsWithPins } from "@/hooks/usePinnedProjects";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { WorkbenchAddPhaseModal } from "@/components/workbench/WorkbenchModals";
@@ -131,8 +136,9 @@ export default function ManagerDashboardPage() {
     error: dashboardError,
   } = useManagerDashboardQuery();
   const { data: users = [] } = useUsersQuery();
-  const { data: customers = [] } = useCustomersQuery();
   const { data: sessionUser } = useSessionQuery();
+  const canViewCustomers = Boolean(sessionUser?.accessiblePages?.includes("customers"));
+  const { data: customers = [] } = useCustomersQuery(canViewCustomers);
   const { data: columnsData = DEFAULT_PROJECT_COLUMNS } = useColumnConfigQuery();
 
   const data = dashboardData ?? null;
@@ -288,36 +294,19 @@ export default function ManagerDashboardPage() {
     void invalidateManager();
   };
 
-  // 預定進場日排序
+  // 進場日排序
   // 案場總覽過濾：預設排除已流標/立帳
   const allProjectsOverview = data?.allProjectsOverview ?? EMPTY_OVERVIEW;
 
   const filteredOverview = useMemo(() => {
     return allProjectsOverview.filter((p) => {
-      if (stageFilter === "ACTIVE") {
-        if (p.currentStage === "LOST" || p.isClosed || p.currentStage === "BILLED" || p.currentStage === "CLOSED") return false;
-      } else if (stageFilter === "BILLED" || stageFilter === "CLOSED") {
-        if (!p.isClosed && p.currentStage !== "BILLED" && p.currentStage !== "CLOSED") return false;
-      } else if (stageFilter && p.currentStage !== stageFilter) {
-        return false;
-      }
-      if (businessFilter && p.salesRepName !== businessFilter) {
-        return false;
-      }
+      if (!matchesProjectStageFilter(p, stageFilter)) return false;
+      if (!matchesProjectSalesFilter(p, businessFilter)) return false;
+
       const projectStatus = p.currentStage === "LOST" ? "LOST" : p.trafficLight.color;
       if (statusFilter && projectStatus !== statusFilter) return false;
 
-      if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase();
-        const mProject = p.projectName?.toLowerCase().includes(q);
-        const mCustomer = p.customerName?.toLowerCase().includes(q);
-        const mAddress = p.siteAddress?.toLowerCase().includes(q);
-        const mSales = p.salesRepName?.toLowerCase().includes(q);
-        const mAssistant = p.salesAssistantName?.toLowerCase().includes(q);
-        if (!mProject && !mCustomer && !mAddress && !mSales && !mAssistant) {
-          return false;
-        }
-      }
+      if (!matchesProjectSearchQuery(p, searchQuery)) return false;
 
       return true;
     });
@@ -365,13 +354,15 @@ export default function ManagerDashboardPage() {
   }, [data?.salesWorkload, workloadRoleFilter, workloadOnlyActive]);
 
   const businessOptions = useMemo(() => {
-    return Array.from(
-      new Set(
-        allProjectsOverview
-          .map((project) => project.salesRepName)
-          .filter((name): name is string => Boolean(name && name !== "未指定" && name !== "未指派"))
-      )
-    ).sort((a, b) => a.localeCompare(b, "zh-TW"));
+    const names = new Set<string>();
+    const addName = (name?: string | null) => {
+      if (name && name !== "未指定" && name !== "未指派") names.add(name);
+    };
+    for (const project of allProjectsOverview) {
+      addName(project.salesRepName);
+      project.phases?.forEach((ph) => addName(ph.salesRepName));
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b, "zh-TW"));
   }, [allProjectsOverview]);
 
   const visibleColumns = useMemo(() => {

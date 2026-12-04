@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { X, Edit3 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
@@ -36,10 +36,13 @@ export function WorkbenchAddProjectPanel({
   const setNewProjectData = useWorkbenchStore((s) => s.setNewProjectData);
 
   const [saving, setSaving] = useState(false);
+  const [installDaysTouched, setInstallDaysTouched] = useState(false);
   const { data: customerTypeStages } = useCustomerTypeStartStagesQuery();
   const { data: stageDays } = useMilestoneDefaultDaysQuery();
   const defaultInstallDays = String(stageDays?.["6-1"] ?? MILESTONE_DEFAULT_DAYS["6-1"] ?? 5);
-  const effectiveInstallDaysValue = newProjectData.installDays || defaultInstallDays;
+  const displayedInstallDays = installDaysTouched
+    ? newProjectData.installDays
+    : (newProjectData.installDays || defaultInstallDays);
   const selectedCust = customers.find((c) => c.id === newProjectData.customerId);
   const effectiveStartCode = selectedCust
     ? customerTypeStages?.[selectedCust.customerType] ||
@@ -51,7 +54,7 @@ export function WorkbenchAddProjectPanel({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newProjectData.projectName || !newProjectData.customerId || !newProjectData.siteAddress) return;
-    const parsedDays = parseInstallDaysInput(effectiveInstallDaysValue);
+    const parsedDays = parseInstallDaysInput(displayedInstallDays);
     if (!parsedDays.valid) {
       toast.error("安裝天數須為大於等於 1 的整數，不可留白");
       return;
@@ -199,12 +202,17 @@ export function WorkbenchAddProjectPanel({
         <label>
           安裝天數 *
           <input
-            type="number"
-            min="1"
-            step="1"
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
             required
-            value={newProjectData.installDays === "" ? defaultInstallDays : newProjectData.installDays}
-            onChange={(e) => setNewProjectData({ installDays: e.target.value })}
+            placeholder={defaultInstallDays}
+            value={displayedInstallDays}
+            onChange={(e) => {
+              const sanitized = e.target.value.replace(/[^\d]/g, "");
+              setInstallDaysTouched(true);
+              setNewProjectData({ installDays: sanitized });
+            }}
             className="w-full border rounded p-1.5 mt-1 text-right tabular-nums"
           />
         </label>
@@ -264,19 +272,29 @@ export function WorkbenchEditProjectRow({
   const setNewProjectData = useWorkbenchStore((s) => s.setNewProjectData);
 
   const [saving, setSaving] = useState(false);
+  const [installDaysTouched, setInstallDaysTouched] = useState(false);
+  useEffect(() => {
+    setInstallDaysTouched(false);
+  }, [projectId]);
   const { data: stageDays } = useMilestoneDefaultDaysQuery();
   const defaultInstallDays = String(stageDays?.["6-1"] ?? MILESTONE_DEFAULT_DAYS["6-1"] ?? 5);
-  const effectiveInstallDaysValue = newProjectData.installDays || defaultInstallDays;
+  const displayedInstallDays = hasPhases
+    ? ""
+    : installDaysTouched
+      ? newProjectData.installDays
+      : (newProjectData.installDays || defaultInstallDays);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newProjectData.projectName || !newProjectData.customerId || !newProjectData.siteAddress) return;
+    let parsedInstallDays: number | undefined;
     if (!hasPhases) {
-      const parsedDays = parseInstallDaysInput(effectiveInstallDaysValue);
+      const parsedDays = parseInstallDaysInput(displayedInstallDays);
       if (!parsedDays.valid) {
         toast.error("安裝天數須為大於等於 1 的整數，不可留白");
         return;
       }
+      parsedInstallDays = parsedDays.value;
     }
     setSaving(true);
     try {
@@ -284,17 +302,17 @@ export function WorkbenchEditProjectRow({
         projectName: newProjectData.projectName,
         customerId: newProjectData.customerId,
         siteAddress: newProjectData.siteAddress,
-        siteCondition: newProjectData.siteCondition,
+        siteCondition: newProjectData.siteCondition.trim() || null,
         salesRepId: newProjectData.salesRepId || undefined,
         ...(hasPhases
           ? {}
           : {
-              unitCount: newProjectData.unitCount ? Number(newProjectData.unitCount) : undefined,
-              cost: newProjectData.cost ? Math.round(Number(newProjectData.cost)) : undefined,
-              quoteAmount: newProjectData.quoteAmount ? Math.round(Number(newProjectData.quoteAmount)) : undefined,
-              expectedDate: newProjectData.expectedDate || undefined,
-              installDays: Number(effectiveInstallDaysValue),
-              ...(editingProjectBillingLocked ? {} : { billingDate: newProjectData.billingDate || null }),
+              unitCount: newProjectData.unitCount.trim() !== "" ? Number(newProjectData.unitCount) : null,
+              cost: newProjectData.cost.trim() !== "" ? Math.round(Number(newProjectData.cost)) : null,
+              quoteAmount: newProjectData.quoteAmount.trim() !== "" ? Math.round(Number(newProjectData.quoteAmount)) : null,
+              expectedDate: newProjectData.expectedDate.trim() || null,
+              installDays: parsedInstallDays,
+              ...(editingProjectBillingLocked ? {} : { billingDate: newProjectData.billingDate.trim() || null }),
             }),
       };
       const res = await fetch("/api/projects", {
@@ -366,6 +384,7 @@ export function WorkbenchEditProjectRow({
                   totalAmount: hasPhases ? item.totalAmount : savedProject.quoteAmount ?? null,
                   salesRepId: savedProject.salesRepId,
                   salesRepName: savedProject.salesRepName,
+                  salesAssistantName: savedProject.salesAssistantName || null,
                 };
               }
               if (item.phases?.some((ph) => ph.id === projectId)) {
@@ -519,14 +538,18 @@ export function WorkbenchEditProjectRow({
             <label className="font-semibold text-slate-700">
               安裝天數 {!hasPhases && "*"} {hasPhases && <span className="text-slate-400 font-normal">(各期獨立)</span>}
               <input
-                type="number"
-                min="1"
-                step="1"
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
                 required={!hasPhases}
                 disabled={hasPhases}
-                value={hasPhases ? "" : (newProjectData.installDays === "" ? defaultInstallDays : newProjectData.installDays)}
-                onChange={(e) => setNewProjectData({ installDays: e.target.value })}
-                placeholder={hasPhases ? "—" : undefined}
+                value={displayedInstallDays}
+                onChange={(e) => {
+                  const sanitized = e.target.value.replace(/[^\d]/g, "");
+                  setInstallDaysTouched(true);
+                  setNewProjectData({ installDays: sanitized });
+                }}
+                placeholder={hasPhases ? "—" : defaultInstallDays}
                 className={`w-full border rounded p-1.5 mt-1 text-right tabular-nums ${hasPhases ? "bg-slate-100 text-slate-500 cursor-not-allowed" : "bg-white"}`}
               />
             </label>

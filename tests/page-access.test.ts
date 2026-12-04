@@ -20,6 +20,16 @@ describe("RBAC Page Access & Landing Rules (角色權限與著陸頁規則)", ()
     }
   });
 
+  it("權限選項與導覽名稱統一使用標準模組名稱（如 客戶資料管理）", () => {
+    const labelMap = Object.fromEntries(PAGE_ACCESS_OPTIONS.map((item) => [item.key, item.label]));
+    expect(labelMap.workbench).toBe("案場筆記");
+    expect(labelMap.manager).toBe("主管總控");
+    expect(labelMap.views).toBe("視覺時程");
+    expect(labelMap.customers).toBe("客戶資料管理");
+    expect(labelMap.admin).toBe("管理設定");
+    expect(JSON.stringify(PAGE_ACCESS_OPTIONS)).not.toContain("客戶主檔");
+  });
+
   describe("getRoleLandingPath (角色著陸頁預設優先權)", () => {
     it("具備 [主管總控] 權限者（ADMIN / LEVEL_MANAGER / SALES_MANAGER）預設首頁為 /dashboard/manager", () => {
       expect(getRoleLandingPath("ADMIN", DEFAULT_ROLE_PAGES.ADMIN)).toBe("/dashboard/manager");

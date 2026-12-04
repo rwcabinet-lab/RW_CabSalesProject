@@ -1,12 +1,14 @@
 "use client";
 
 import { useState, useMemo } from "react";
+import Link from "next/link";
 import {
   Calendar as CalendarIcon,
   ChevronLeft,
   ChevronRight,
   CheckCircle2,
   Clock,
+  ExternalLink,
   MapPin,
   User,
 } from "lucide-react";
@@ -14,7 +16,12 @@ import type { CalendarStaffDTO, ProjectWithMilestonesDTO, TaskDTO } from "@/type
 import { AUDIT_STAGE_CODES, MILESTONE_STAGE_LABELS, MILESTONE_STAGE_HINTS, formatAuditSubmittedAt } from "@/lib/constants";
 import { getTaiwanDateString } from "@/lib/schedule-engine";
 import { SectionHelpButton } from "@/components/common/SectionHelpButton";
-import { buildCalendarEventsByDate, toDateKey, type CalendarEvent } from "./calendar-events";
+import {
+  buildCalendarEventsByDate,
+  getCalendarStaffRoleLabel,
+  toDateKey,
+  type CalendarEvent,
+} from "./calendar-events";
 
 interface CalendarProps {
   projects: ProjectWithMilestonesDTO[];
@@ -78,6 +85,16 @@ export function CalendarView({ projects, tasks, staff }: CalendarProps) {
   });
   const [activeEvent, setActiveEvent] = useState<CalendarEvent | null>(null);
   const [hiddenStaffIds, setHiddenStaffIds] = useState<Set<string>>(() => new Set());
+  const [expandedDateKeys, setExpandedDateKeys] = useState<Set<string>>(() => new Set());
+
+  const toggleDateExpanded = (dateKey: string) => {
+    setExpandedDateKeys((current) => {
+      const next = new Set(current);
+      if (next.has(dateKey)) next.delete(dateKey);
+      else next.add(dateKey);
+      return next;
+    });
+  };
 
   const firstDay = new Date(month.year, month.month, 1);
   const daysInMonth = new Date(month.year, month.month + 1, 0).getDate();
@@ -164,7 +181,7 @@ export function CalendarView({ projects, tasks, staff }: CalendarProps) {
                 />
                 <span>{person.name}</span>
                 <span className="text-xs text-slate-400">
-                  {person.role === "SALES_MANAGER" ? "業務主管" : person.role === "SALES" ? "業務" : "業助"}
+                  {getCalendarStaffRoleLabel(person.role)}
                 </span>
               </label>
             ))}
@@ -192,6 +209,8 @@ export function CalendarView({ projects, tasks, staff }: CalendarProps) {
                 ? `${month.year}-${String(month.month + 1).padStart(2, "0")}-${String(dayNumber).padStart(2, "0")}`
                 : null;
               const dayEvents = dateKey ? eventsByDate.get(dateKey) || [] : [];
+              const isDateExpanded = Boolean(dateKey && expandedDateKeys.has(dateKey));
+              const visibleDayEvents = isDateExpanded ? dayEvents : dayEvents.slice(0, 3);
               const isToday = dateKey === todayKey;
               const displayDay = inMonth
                 ? dayNumber
@@ -216,7 +235,7 @@ export function CalendarView({ projects, tasks, staff }: CalendarProps) {
                   </div>
 
                   <div className="space-y-1">
-                    {dayEvents.slice(0, 3).map((event) => {
+                    {visibleDayEvents.map((event) => {
                       if (event.type === "MILESTONE") {
                         const { milestone, project } = event;
                         const label = milestone.stageName || MILESTONE_STAGE_LABELS[milestone.stageCode] || milestone.stageCode;
@@ -256,8 +275,16 @@ export function CalendarView({ projects, tasks, staff }: CalendarProps) {
                         </button>
                       );
                     })}
-                    {dayEvents.length > 3 && (
-                      <p className="px-1 text-[10px] font-semibold text-slate-500">另有 {dayEvents.length - 3} 項</p>
+                    {dateKey && dayEvents.length > 3 && (
+                      <button
+                        type="button"
+                        onClick={() => toggleDateExpanded(dateKey)}
+                        className="w-full rounded px-1.5 py-0.5 text-left text-[10px] font-bold text-blue-700 hover:bg-blue-50 transition-colors"
+                      >
+                        {isDateExpanded
+                          ? "收合（僅顯示前 3 項）"
+                          : `另有 ${dayEvents.length - 3} 項（點擊展開）`}
+                      </button>
                     )}
                   </div>
                 </div>
@@ -307,7 +334,14 @@ export function CalendarView({ projects, tasks, staff }: CalendarProps) {
                 </div>
                 <div>
                   <span className="block font-semibold text-slate-400">關聯案場</span>
-                  <span className="font-medium text-slate-800">{activeEvent.project.projectName}</span>
+                  <Link
+                    href={`/projects/${activeEvent.project.id}/milestones`}
+                    onClick={() => setActiveEvent(null)}
+                    className="font-bold text-blue-700 hover:underline inline-flex items-center gap-1"
+                  >
+                    <span>{activeEvent.project.projectName}</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </Link>
                 </div>
                 <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-100 bg-slate-50 p-3">
                   <div>
@@ -365,7 +399,18 @@ export function CalendarView({ projects, tasks, staff }: CalendarProps) {
                 </div>
                 <div>
                   <span className="block font-semibold text-slate-400">關聯案場</span>
-                  <span className="font-medium text-slate-800">{activeEvent.task.projectName || "未指定案場"}</span>
+                  {activeEvent.task.projectId ? (
+                    <Link
+                      href={`/projects/${activeEvent.task.projectId}/milestones`}
+                      onClick={() => setActiveEvent(null)}
+                      className="font-bold text-blue-700 hover:underline inline-flex items-center gap-1"
+                    >
+                      <span>{activeEvent.task.projectName || "前往該案場"}</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </Link>
+                  ) : (
+                    <span className="font-medium text-slate-800">{activeEvent.task.projectName || "未指定案場"}</span>
+                  )}
                 </div>
                 <div className="grid grid-cols-2 gap-2 rounded-lg border border-slate-100 bg-slate-50 p-3">
                   <div className="flex items-start gap-1">
@@ -420,10 +465,26 @@ export function CalendarView({ projects, tasks, staff }: CalendarProps) {
               </div>
             )}
 
-            <div className="flex justify-end border-t pt-3">
+            <div className="flex justify-end gap-2 border-t pt-3">
+              {(() => {
+                const eventProjectId =
+                  activeEvent.type === "MILESTONE"
+                    ? activeEvent.project.id
+                    : activeEvent.task.projectId;
+                return eventProjectId ? (
+                  <Link
+                    href={`/projects/${eventProjectId}/milestones`}
+                    onClick={() => setActiveEvent(null)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-blue-700 transition-colors"
+                  >
+                    <span>前往該案場明細</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </Link>
+                ) : null;
+              })()}
               <button
                 onClick={() => setActiveEvent(null)}
-                className="rounded-lg bg-slate-800 px-4 py-1.5 text-xs font-bold text-white hover:bg-slate-900"
+                className="rounded-lg bg-slate-200 px-4 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-300 transition-colors"
               >
                 關閉
               </button>

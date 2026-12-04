@@ -297,7 +297,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set) => ({
           expectedDate: p.expectedDate ? p.expectedDate.slice(0, 10) : "",
           installDays: p.installDays != null ? String(p.installDays) : "",
           billingDate: p.billingDate ? p.billingDate.slice(0, 10) : "",
-          unitCount: p.unitCount?.toString() || "",
+          unitCount: p.unitCount != null ? String(p.unitCount) : "",
           cost: p.cost != null ? String(Math.round(Number(p.cost))) : "",
           quoteAmount: p.quoteAmount != null ? String(Math.round(Number(p.quoteAmount))) : "",
           salesRepId: p.salesRepId || "",

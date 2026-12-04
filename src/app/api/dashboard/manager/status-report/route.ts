@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getUserFromRequest } from "@/lib/access-control";
+import { canUserAccessPath, getUserFromRequest } from "@/lib/access-control";
 import { prisma } from "@/lib/prisma";
 import { MILESTONE_STAGE_LABELS, MilestoneStageCode, resolveBillingInfoFromMilestones } from "@/lib/constants";
 import { handleApiError } from "@/lib/errors";
+import { getCurrentTaiwanYearMonth, normalizeTargetConfig } from "@/lib/status-report-utils";
 import type {
   BillingYearlyStatsDTO,
   BillingYearSummaryDTO,
@@ -15,8 +16,6 @@ import type {
 } from "@/types/dto";
 
 export const dynamic = "force-dynamic";
-
-const MANAGER_ROLES = ["ADMIN", "LEVEL_MANAGER", "SALES_MANAGER"];
 
 /** 台灣地區正則識別 */
 function extractRegion(address: string | null | undefined): string {
@@ -74,18 +73,6 @@ function deriveProgressNotes(
   return stageName;
 }
 
-// 預設 2026 年經營會議目標
-const DEFAULT_TARGET_CONFIG = {
-  annualYear: 2026,
-  annualTarget: 250_000_000,
-  periods: [
-    { periodKey: "2026/Q1", periodLabel: "2026/Q1", targetAmount: 60_000_000, manualActual: 45_500_000 },
-    { periodKey: "2026/Q2", periodLabel: "2026/Q2", targetAmount: 60_000_000, manualActual: 37_900_000 },
-    { periodKey: "2026/Q3", periodLabel: "2026/Q3", targetAmount: 60_000_000, manualActual: 52_600_000 },
-    { periodKey: "2026/10月", periodLabel: "2026/10月", targetAmount: 20_000_000, manualActual: 14_900_000, isCurrent: true },
-  ],
-};
-
 // 預設自訂分類覆寫（初期對齊經營會議報告專案）
 const DEFAULT_OVERRIDES: Record<string, "SIGNED" | "ESTIMATING" | "QUOTED"> = {
   "cmv4t8eck000lx3v6kbewaxiy": "SIGNED", // 興富川一期20戶(彰化溪州)
@@ -105,20 +92,30 @@ const DEFAULT_OVERRIDES: Record<string, "SIGNED" | "ESTIMATING" | "QUOTED"> = {
   "cmv62297s002l5m3er99to2nj": "ESTIMATING", // 登田營造 牛耳度假中心
 };
 
-// GET /api/dashboard/manager/status-report?year=2026&month=10
+// GET /api/dashboard/manager/status-report?year=2026&month=12
 export async function GET(req: NextRequest) {
   try {
     const user = await getUserFromRequest(req);
     if (!user) {
       return NextResponse.json({ error: "請先登入" }, { status: 401 });
     }
-    if (!MANAGER_ROLES.includes(user.role)) {
-      return NextResponse.json({ error: "僅主管層級可查閱案件現況統計報表" }, { status: 403 });
+    if (!(await canUserAccessPath(user.id, "/api/dashboard/manager/status-report", "GET"))) {
+      return NextResponse.json({ error: "目前權限無法查閱案件現況統計報表" }, { status: 403 });
     }
 
     const { searchParams } = new URL(req.url);
-    const selectedYear = parseInt(searchParams.get("year") || "2026", 10);
-    const selectedMonth = parseInt(searchParams.get("month") || "10", 10);
+    const defaultPeriod = getCurrentTaiwanYearMonth();
+    const rawYear = searchParams.get("year");
+    const rawMonth = searchParams.get("month");
+    const selectedYear = rawYear !== null ? Number(rawYear) : defaultPeriod.year;
+    const selectedMonth = rawMonth !== null ? Number(rawMonth) : defaultPeriod.month;
+
+    if (!Number.isInteger(selectedYear) || selectedYear < 2000 || selectedYear > 2100) {
+      return NextResponse.json({ error: "年份參數格式不正確" }, { status: 400 });
+    }
+    if (!Number.isInteger(selectedMonth) || selectedMonth < 1 || selectedMonth > 12) {
+      return NextResponse.json({ error: "月份參數格式不正確" }, { status: 400 });
+    }
 
     // 1. 取得所有專案及相關里程碑（精準欄位查詢，在資料庫端排除流標案場並剔除無用歷程記錄）
     const [projects, targetConfigRow, overrideRow] = await Promise.all([
@@ -173,15 +170,16 @@ export async function GET(req: NextRequest) {
       }),
     ]);
 
-    // 解析目標配置
-    let targetConfig = DEFAULT_TARGET_CONFIG;
+    // 解析並正規化目標配置（依所選年份與月份動態產生 Q1~Q4 及當月）
+    let parsedTargetConfig: Record<string, unknown> | null = null;
     if (targetConfigRow?.value) {
       try {
-        targetConfig = JSON.parse(targetConfigRow.value);
+        parsedTargetConfig = JSON.parse(targetConfigRow.value);
       } catch (err) {
         console.warn("Failed to parse targetConfig:", err);
       }
     }
+    const targetConfig = normalizeTargetConfig(parsedTargetConfig, selectedYear, selectedMonth);
 
     // 解析覆寫字典
     let overrides: Record<string, "SIGNED" | "ESTIMATING" | "QUOTED"> = { ...DEFAULT_OVERRIDES };
@@ -218,13 +216,12 @@ export async function GET(req: NextRequest) {
     };
 
     for (const p of projects) {
-      if (p.currentStage === "LOST") continue;
+      // 排除已流標及多期母案彙總容器（各分期子案已獨立納入報表與立帳月份統計）
+      if (p.currentStage === "LOST" || (p._count?.phases ?? 0) > 0) continue;
 
       const amt = Number(p.quoteAmount) || Number(p.estimatedBudget) || 0;
-      if ((p._count?.phases ?? 0) === 0) {
-        const billingInfo = resolveBillingInfoFromMilestones(p.milestones);
-        addBillingStat(billingInfo.billingDate, amt);
-      }
+      const billingInfo = resolveBillingInfoFromMilestones(p.milestones);
+      addBillingStat(billingInfo.billingDate, amt);
 
       const mSigned = p.milestones.find((m) => m.stageCode === "3-6") ||
         p.milestones.find((m) => m.stageCode === "3-5" && !p.milestones.some((x) => x.stageCode === "3-6"));
@@ -426,29 +423,94 @@ export async function POST(req: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "請先登入" }, { status: 401 });
     }
-    if (!MANAGER_ROLES.includes(user.role)) {
-      return NextResponse.json({ error: "僅主管層級可更新設定" }, { status: 403 });
+    if (!(await canUserAccessPath(user.id, "/api/dashboard/manager/status-report", "POST"))) {
+      return NextResponse.json({ error: "目前權限無法更新設定" }, { status: 403 });
     }
 
-    const body = await req.json();
-    const { action } = body;
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ error: "請求格式不正確" }, { status: 400 });
+    }
+    const { action } = body as { action?: unknown };
 
     if (action === "UPDATE_TARGETS") {
-      const { year, config } = body;
-      const key = `manager_report_targets_${year || 2026}`;
+      const { year, month, config } = body as {
+        year?: unknown;
+        month?: unknown;
+        config?: unknown;
+      };
+      const defaultPeriod = getCurrentTaiwanYearMonth();
+      const targetYear = year !== undefined ? Number(year) : defaultPeriod.year;
+      const targetMonth = month !== undefined ? Number(month) : defaultPeriod.month;
+      if (!Number.isInteger(targetYear) || targetYear < 2000 || targetYear > 2100) {
+        return NextResponse.json({ error: "目標年份格式不正確" }, { status: 400 });
+      }
+      if (!Number.isInteger(targetMonth) || targetMonth < 1 || targetMonth > 12) {
+        return NextResponse.json({ error: "目標月份格式不正確" }, { status: 400 });
+      }
+      if (!config || typeof config !== "object") {
+        return NextResponse.json({ error: "缺少目標設定內容" }, { status: 400 });
+      }
+      const cfgObj = config as { annualTarget?: unknown; periods?: unknown };
+      const annualTarget = Number(cfgObj.annualTarget);
+      if (!Number.isFinite(annualTarget) || annualTarget < 0) {
+        return NextResponse.json({ error: "年度總目標須為大於或等於 0 的有效數字" }, { status: 400 });
+      }
+      if (!Array.isArray(cfgObj.periods)) {
+        return NextResponse.json({ error: "目標期間格式不正確" }, { status: 400 });
+      }
+      for (const period of cfgObj.periods) {
+        if (!period || typeof period !== "object") {
+          return NextResponse.json({ error: "目標期間項目格式不正確" }, { status: 400 });
+        }
+        const pObj = period as { targetAmount?: unknown; manualActual?: unknown };
+        const tAmt = Number(pObj.targetAmount);
+        const aAmt = Number(pObj.manualActual);
+        if (!Number.isFinite(tAmt) || tAmt < 0 || !Number.isFinite(aAmt) || aAmt < 0) {
+          return NextResponse.json({ error: "期間目標與業績金額須為大於或等於 0 的有效數字" }, { status: 400 });
+        }
+      }
+
+      const normalizedConfig = normalizeTargetConfig(
+        {
+          annualTarget: cfgObj.annualTarget,
+          periods: cfgObj.periods as Array<{
+            periodKey?: unknown;
+            periodLabel?: unknown;
+            targetAmount?: unknown;
+            manualActual?: unknown;
+            actualAmount?: unknown;
+            isCurrent?: unknown;
+          }>,
+        },
+        targetYear,
+        targetMonth,
+      );
+      const key = `manager_report_targets_${targetYear}`;
       await prisma.appConfig.upsert({
         where: { key },
-        create: { key, value: JSON.stringify(config) },
-        update: { value: JSON.stringify(config) },
+        create: { key, value: JSON.stringify(normalizedConfig) },
+        update: { value: JSON.stringify(normalizedConfig) },
       });
       return NextResponse.json({ success: true, message: "目標設定已更新" });
     }
 
     if (action === "OVERRIDE_SECTION") {
       const { projectId, section } = body as {
-        projectId: string;
-        section: "SIGNED" | "ESTIMATING" | "QUOTED" | "AUTO";
+        projectId?: unknown;
+        section?: unknown;
       };
+      if (typeof projectId !== "string" || !projectId.trim()) {
+        return NextResponse.json({ error: "請提供有效的案場識別碼" }, { status: 400 });
+      }
+      if (
+        section !== "SIGNED" &&
+        section !== "ESTIMATING" &&
+        section !== "QUOTED" &&
+        section !== "AUTO"
+      ) {
+        return NextResponse.json({ error: "不支援的分類區段值" }, { status: 400 });
+      }
 
       const key = "manager_project_status_override";
       const existing = await prisma.appConfig.findUnique({ where: { key } });
@@ -456,7 +518,7 @@ export async function POST(req: NextRequest) {
       if (existing?.value) {
         try {
           currentOverrides = { ...currentOverrides, ...JSON.parse(existing.value) };
-        } catch (e) {}
+        } catch {}
       }
 
       if (section === "AUTO") {

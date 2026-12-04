@@ -366,7 +366,7 @@ export function GanttChart({ projects, tasks }: GanttProps) {
         <div
           className="relative h-7 rounded bg-slate-50 select-none"
           style={{
-            backgroundImage: "linear-gradient(to right, #e2e8f0 1px, transparent 1px)",
+            backgroundImage: "linear-gradient(to right, rgba(148, 163, 184, 0.28) 1px, transparent 1px)",
             backgroundSize: `${100 / 6}% 100%`,
           }}
         >
@@ -485,9 +485,9 @@ export function GanttChart({ projects, tasks }: GanttProps) {
             <span className="h-2.5 w-2.5 rounded-full bg-red-500" />
             逾期／已到期
           </span>
-          <span className="flex items-center gap-1.5" title="案場預定進場">
+          <span className="flex items-center gap-1.5" title="案場手動設定之進場日期">
             <span className="h-2.5 w-2.5 rounded-full bg-violet-500" />
-            預定進場
+            進場日
           </span>
           <span className="flex items-center gap-1.5" title="貫穿時間軸之今日日期垂直基準線">
             <span className="h-3 w-0.5 rounded bg-sky-400" />

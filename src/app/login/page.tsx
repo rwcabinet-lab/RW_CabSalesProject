@@ -49,7 +49,7 @@ export default function LoginPage() {
           </div>
           <p className="text-xs font-semibold text-blue-300 tracking-wider">正道工業系統櫃事業部</p>
           <h1 className="mt-1 text-2xl font-bold">業務時程追蹤平台</h1>
-          <p className="mt-2 text-sm text-slate-300">登入以繼續使用工作台</p>
+          <p className="mt-2 text-sm text-slate-300">登入以繼續使用系統</p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-5 p-8">

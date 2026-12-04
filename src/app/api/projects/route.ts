@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DataService } from "@/lib/data-service";
-import { getUserFromRequest } from "@/lib/access-control";
+import { canUserAccessPath, getUserFromRequest } from "@/lib/access-control";
 import { parseInstallDaysInput } from "@/lib/constants";
 import { handleApiError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
@@ -11,6 +11,9 @@ export async function GET(req: NextRequest) {
     const user = await getUserFromRequest(req);
     if (!user) {
       return NextResponse.json({ error: "請先登入" }, { status: 401 });
+    }
+    if (!(await canUserAccessPath(user.id, "/api/projects", "GET"))) {
+      return NextResponse.json({ error: "目前層級無權查閱案場清單" }, { status: 403 });
     }
 
     const filter =
@@ -64,6 +67,9 @@ export async function POST(req: NextRequest) {
   try {
     const user = await getUserFromRequest(req);
     if (!user) return NextResponse.json({ error: "請先登入" }, { status: 401 });
+    if (!(await canUserAccessPath(user.id, "/api/projects", "POST"))) {
+      return NextResponse.json({ error: "目前層級無權新增案場" }, { status: 403 });
+    }
 
     const body = await req.json();
     const { projectName, customerId, siteAddress, siteCondition, expectedDate, installDays, billingDate, unitCount, cost, quoteAmount, salesRepId, startStageCode } = body;
@@ -111,6 +117,9 @@ export async function PATCH(req: NextRequest) {
   try {
     const user = await getUserFromRequest(req);
     if (!user) return NextResponse.json({ error: "請先登入" }, { status: 401 });
+    if (!(await canUserAccessPath(user.id, "/api/projects", "PATCH"))) {
+      return NextResponse.json({ error: "目前層級無權修改案場" }, { status: 403 });
+    }
     const isManager = ["ADMIN", "LEVEL_MANAGER", "SALES_MANAGER"].includes(user.role);
 
     const body = await req.json();
@@ -125,6 +134,15 @@ export async function PATCH(req: NextRequest) {
       data.installDays = parsed.value;
     }
 
+    if (data.expectedDate !== undefined && data.expectedDate !== null && data.expectedDate !== "") {
+      if (typeof data.expectedDate !== "string" || !isValidDateOnly(data.expectedDate.slice(0, 10))) {
+        return NextResponse.json({ error: "進場日期格式無效" }, { status: 400 });
+      }
+      data.expectedDate = data.expectedDate.slice(0, 10);
+    } else if (data.expectedDate === "") {
+      data.expectedDate = null;
+    }
+
     if (data.billingDate !== undefined && data.billingDate !== null && data.billingDate !== "") {
       if (typeof data.billingDate !== "string" || !isValidDateOnly(data.billingDate.slice(0, 10))) {
         return NextResponse.json({ error: "立帳日期格式無效" }, { status: 400 });
@@ -132,6 +150,60 @@ export async function PATCH(req: NextRequest) {
       data.billingDate = data.billingDate.slice(0, 10);
     } else if (data.billingDate === "") {
       data.billingDate = null;
+    }
+
+    if (data.siteCondition !== undefined) {
+      if (data.siteCondition === null || data.siteCondition === "") {
+        data.siteCondition = null;
+      } else if (typeof data.siteCondition !== "string") {
+        return NextResponse.json({ error: "現況說明格式無效" }, { status: 400 });
+      } else {
+        data.siteCondition = data.siteCondition.trim() || null;
+      }
+    }
+
+    if (data.unitCount !== undefined) {
+      if (data.unitCount === null || data.unitCount === "") {
+        data.unitCount = null;
+      } else {
+        const parsedUnits = Number(data.unitCount);
+        if (!Number.isInteger(parsedUnits) || parsedUnits < 0) {
+          return NextResponse.json({ error: "戶數須為大於等於 0 的整數" }, { status: 400 });
+        }
+        data.unitCount = parsedUnits;
+      }
+    }
+
+    if (data.cost !== undefined) {
+      if (data.cost === null || data.cost === "") {
+        data.cost = null;
+      } else {
+        const parsedCost = Number(data.cost);
+        if (!Number.isFinite(parsedCost) || parsedCost < 0) {
+          return NextResponse.json({ error: "成本金額格式無效，不可為負數" }, { status: 400 });
+        }
+        data.cost = Math.round(parsedCost);
+      }
+    }
+
+    if (data.quoteAmount !== undefined) {
+      if (data.quoteAmount === null || data.quoteAmount === "") {
+        data.quoteAmount = null;
+      } else {
+        const parsedQuote = Number(data.quoteAmount);
+        if (!Number.isFinite(parsedQuote) || parsedQuote < 0) {
+          return NextResponse.json({ error: "報價金額格式無效，不可為負數" }, { status: 400 });
+        }
+        data.quoteAmount = Math.round(parsedQuote);
+      }
+    }
+
+    if (data.salesAssistantId !== undefined) {
+      if (data.salesAssistantId === null || data.salesAssistantId === "") {
+        data.salesAssistantId = null;
+      } else if (typeof data.salesAssistantId !== "string") {
+        return NextResponse.json({ error: "案場業助格式無效" }, { status: 400 });
+      }
     }
 
     const existing = await prisma.project.findUnique({
@@ -170,6 +242,9 @@ export async function DELETE(req: NextRequest) {
   try {
     const user = await getUserFromRequest(req);
     if (!user) return NextResponse.json({ error: "請先登入" }, { status: 401 });
+    if (!(await canUserAccessPath(user.id, "/api/projects", "DELETE"))) {
+      return NextResponse.json({ error: "目前層級無權刪除案場" }, { status: 403 });
+    }
 
     const body = await req.json();
     if (typeof body.id !== "string" || !body.id) {

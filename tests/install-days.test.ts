@@ -12,7 +12,7 @@ import {
 } from "@/lib/constants";
 import type { ProjectMilestoneItem } from "@/lib/constants";
 
-const { mockTx, mockGetUserFromRequest, mockGetRolePages } = vi.hoisted(() => ({
+const { mockTx, mockGetUserFromRequest, mockGetRolePages, mockCanUserAccessPath } = vi.hoisted(() => ({
   mockTx: {
     $queryRaw: vi.fn(),
     $executeRaw: vi.fn(),
@@ -36,6 +36,7 @@ const { mockTx, mockGetUserFromRequest, mockGetRolePages } = vi.hoisted(() => ({
   },
   mockGetUserFromRequest: vi.fn(),
   mockGetRolePages: vi.fn(),
+  mockCanUserAccessPath: vi.fn(),
 }));
 
 vi.mock("@/lib/prisma", () => ({
@@ -80,6 +81,7 @@ vi.mock("@/lib/access-control", async (importOriginal) => {
     ...actual,
     getUserFromRequest: mockGetUserFromRequest,
     getRolePages: mockGetRolePages,
+    canUserAccessPath: mockCanUserAccessPath,
   };
 });
 
@@ -151,6 +153,7 @@ describe("6-1 進場安裝「安裝天數」推算與同步平移驗證", () => 
     mockTx.salesTask.updateMany.mockResolvedValue({ count: 1 });
     mockTx.salesTask.deleteMany.mockResolvedValue({ count: 1 });
     mockGetRolePages.mockResolvedValue(["workbench", "projects", "milestone_reorder"]);
+    mockCanUserAccessPath.mockResolvedValue(true);
   });
 
   it("parseInstallDaysInput 應拒絕空白、0、負數與小數，僅接受正整數", () => {

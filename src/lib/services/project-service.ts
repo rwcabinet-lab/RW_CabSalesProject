@@ -42,6 +42,15 @@ import { MilestoneService } from "./milestone-service";
 
 const TRANSACTION_OPTIONS = { maxWait: 10000, timeout: 25000 } as const;
 
+async function lockProjectInTx(tx: Prisma.TransactionClient, projectId: string): Promise<void> {
+  const rawClient = tx as unknown as {
+    $queryRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
+  };
+  if (typeof rawClient.$queryRaw === "function") {
+    await rawClient.$queryRaw`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`;
+  }
+}
+
 async function buildStandardMilestonesAndInitialStage(params: {
   customerType: string;
   assignedSalesRepId: string;
@@ -49,9 +58,11 @@ async function buildStandardMilestonesAndInitialStage(params: {
   installDays?: number;
   billingDate?: string | null;
   startStageCode?: string;
+  defaultDays?: Record<string, number>;
+  dynamicTypeStages?: Record<string, MilestoneStageCode>;
 }) {
-  const defaultDays = await ConfigService.getMilestoneDefaultDays();
-  const dynamicTypeStages = await ConfigService.getCustomerTypeStartStages();
+  const defaultDays = params.defaultDays ?? await ConfigService.getMilestoneDefaultDays();
+  const dynamicTypeStages = params.dynamicTypeStages ?? await ConfigService.getCustomerTypeStartStages();
   const allCodes = STANDARD_MILESTONE_STAGE_CODES;
   const effectiveInstallDays =
     params.installDays !== undefined && Number.isInteger(params.installDays) && params.installDays >= 1
@@ -304,6 +315,87 @@ async function syncInstallMilestonesByExpectedDate(
   if (ops.length > 0) {
     await Promise.all(ops);
   }
+}
+
+async function createProjectWithMilestonesInTx(
+  tx: Prisma.TransactionClient,
+  params: {
+    projectName: string;
+    customerId: string;
+    siteAddress: string;
+    siteCondition?: string;
+    expectedDate?: string;
+    unitCount?: number;
+    cost?: number;
+    quoteAmount?: number;
+    parentId?: string;
+    phaseNumber?: number;
+    phaseName?: string;
+    assignedSalesRepId: string;
+    milestoneRows: Awaited<ReturnType<typeof buildStandardMilestonesAndInitialStage>>["milestoneRows"];
+    finalStartCode: MilestoneStageCode;
+    initialProjectStage: ProjectStage;
+  },
+): Promise<ProjectDetail> {
+  const p = await tx.project.create({
+    data: {
+      projectName: params.projectName,
+      customerId: params.customerId,
+      siteAddress: params.siteAddress,
+      siteCondition: params.siteCondition,
+      salesRepId: params.assignedSalesRepId,
+      currentStage: params.initialProjectStage,
+      expectedDate: params.expectedDate ? new Date(params.expectedDate) : undefined,
+      unitCount: params.unitCount,
+      cost: params.cost,
+      quoteAmount: params.quoteAmount,
+      estimatedBudget: params.quoteAmount || params.cost,
+      parentId: params.parentId,
+      phaseNumber: params.phaseNumber,
+      phaseName: params.phaseName,
+      milestones: {
+        createMany: {
+          data: params.milestoneRows,
+        },
+      },
+    },
+    relationLoadStrategy: "join",
+    include: projectInclude,
+  });
+
+  await createInitialSalesTask(tx, p.id, params.finalStartCode, params.assignedSalesRepId);
+
+  const billingInfo = resolveBillingInfoFromMilestones(params.milestoneRows);
+  const installDays = resolveInstallDaysFromMilestones(params.milestoneRows);
+  return {
+    id: p.id,
+    projectName: p.projectName,
+    customerId: p.customerId,
+    customerName: p.customer.name,
+    customerType: customerTypeFromDatabase(p.customer.customerType),
+    defaultDiscount: Number(p.customer.defaultDiscount),
+    siteAddress: p.siteAddress,
+    siteCondition: p.siteCondition || undefined,
+    salesRepId: p.salesRepId,
+    salesRepName: p.salesRep.name,
+    customerSalesRepId: p.customer.salesRepId,
+    customerSalesRepName: p.customer.salesRep.name,
+    salesAssistantId: p.salesAssistantId || undefined,
+    salesAssistantName: p.salesAssistant?.name,
+    currentStage: p.currentStage,
+    isDelayed: p.isDelayed,
+    expectedDate: dateValue(p.expectedDate),
+    installDays,
+    billingDate: billingInfo.billingDate ?? undefined,
+    isBillingCompleted: billingInfo.isBillingCompleted,
+    estimatedBudget: p.estimatedBudget != null ? Number(p.estimatedBudget) : undefined,
+    unitCount: p.unitCount ?? undefined,
+    cost: p.cost != null ? Number(p.cost) : undefined,
+    quoteAmount: p.quoteAmount != null ? Number(p.quoteAmount) : undefined,
+    parentId: p.parentId ?? undefined,
+    phaseNumber: p.phaseNumber ?? undefined,
+    phaseName: p.phaseName ?? undefined,
+  };
 }
 
 export const ProjectService = {
@@ -562,6 +654,8 @@ export const ProjectService = {
       }
     }
 
+    const defaultDays = await ConfigService.getMilestoneDefaultDays();
+    const dynamicTypeStages = await ConfigService.getCustomerTypeStartStages();
     const assignedSalesRepId = data.salesRepId || customer.salesRepId;
     const { milestoneRows, finalStartCode, initialProjectStage } =
       await buildStandardMilestonesAndInitialStage({
@@ -571,68 +665,18 @@ export const ProjectService = {
         installDays: data.installDays,
         billingDate: data.billingDate,
         startStageCode: data.startStageCode,
+        defaultDays,
+        dynamicTypeStages,
       });
 
     return await prisma.$transaction(async (tx) => {
-      const p = await tx.project.create({
-        data: {
-          projectName: data.projectName,
-          customerId: data.customerId,
-          siteAddress: data.siteAddress,
-          siteCondition: data.siteCondition,
-          salesRepId: assignedSalesRepId,
-          currentStage: initialProjectStage,
-          expectedDate: data.expectedDate ? new Date(data.expectedDate) : undefined,
-          unitCount: data.unitCount,
-          cost: data.cost,
-          quoteAmount: data.quoteAmount,
-          estimatedBudget: data.quoteAmount || data.cost,
-          parentId: data.parentId,
-          phaseNumber: data.phaseNumber,
-          phaseName: data.phaseName,
-          milestones: {
-            createMany: {
-              data: milestoneRows,
-            },
-          },
-        },
-        relationLoadStrategy: "join",
-        include: projectInclude,
+      return createProjectWithMilestonesInTx(tx, {
+        ...data,
+        assignedSalesRepId,
+        milestoneRows,
+        finalStartCode,
+        initialProjectStage,
       });
-
-      await createInitialSalesTask(tx, p.id, finalStartCode, assignedSalesRepId);
-
-      const billingInfo = resolveBillingInfoFromMilestones(milestoneRows);
-      const installDays = resolveInstallDaysFromMilestones(milestoneRows);
-      return {
-        id: p.id,
-        projectName: p.projectName,
-        customerId: p.customerId,
-        customerName: p.customer.name,
-        customerType: customerTypeFromDatabase(p.customer.customerType),
-        defaultDiscount: Number(p.customer.defaultDiscount),
-        siteAddress: p.siteAddress,
-        siteCondition: p.siteCondition || undefined,
-        salesRepId: p.salesRepId,
-        salesRepName: p.salesRep.name,
-        customerSalesRepId: p.customer.salesRepId,
-        customerSalesRepName: p.customer.salesRep.name,
-        salesAssistantId: p.salesAssistantId || undefined,
-        salesAssistantName: p.salesAssistant?.name,
-        currentStage: p.currentStage,
-        isDelayed: p.isDelayed,
-        expectedDate: dateValue(p.expectedDate),
-        installDays,
-        billingDate: billingInfo.billingDate ?? undefined,
-        isBillingCompleted: billingInfo.isBillingCompleted,
-        estimatedBudget: p.estimatedBudget != null ? Number(p.estimatedBudget) : undefined,
-        unitCount: p.unitCount ?? undefined,
-        cost: p.cost != null ? Number(p.cost) : undefined,
-        quoteAmount: p.quoteAmount != null ? Number(p.quoteAmount) : undefined,
-        parentId: p.parentId ?? undefined,
-        phaseNumber: p.phaseNumber ?? undefined,
-        phaseName: p.phaseName ?? undefined,
-      };
     }, TRANSACTION_OPTIONS);
   },
 
@@ -650,164 +694,215 @@ export const ProjectService = {
       startStageCode?: string;
     }
   ): Promise<ProjectDetail> {
-    const parent = await prisma.project.findUnique({
-      where: { id: parentProjectId },
-      include: {
-        phases: {
-          orderBy: { phaseNumber: "asc" },
+    const [defaultDays, dynamicTypeStages] = await Promise.all([
+      ConfigService.getMilestoneDefaultDays(),
+      ConfigService.getCustomerTypeStartStages(),
+    ]);
+
+    return await prisma.$transaction(async (tx) => {
+      await lockProjectInTx(tx, parentProjectId);
+
+      const parent = await tx.project.findUnique({
+        where: { id: parentProjectId },
+        include: {
+          phases: {
+            orderBy: { phaseNumber: "asc" },
+          },
+          milestones: true,
         },
-        milestones: true,
-      },
-    });
-    if (!parent) {
-      throw new BadRequestError("找不到母案場");
-    }
-
-    if (parent.phases.length === 0) {
-      const phase1Name = data.phaseName.trim() || "第 1 期";
-      const phase1ProjectName =
-        phase1Name === "第 1 期"
-          ? parent.projectName
-          : `${parent.projectName} - ${phase1Name}`;
-
-      const phase1 = await prisma.project.create({
-        data: {
-          projectName: phase1ProjectName,
-          customerId: parent.customerId,
-          siteAddress: parent.siteAddress,
-          siteCondition: parent.siteCondition,
-          salesRepId: data.salesRepId || parent.salesRepId,
-          salesAssistantId: parent.salesAssistantId,
-          currentStage: parent.currentStage,
-          isDelayed: parent.isDelayed,
-          expectedDate: data.expectedDate ? new Date(data.expectedDate) : parent.expectedDate,
-          unitCount: data.unitCount !== undefined ? data.unitCount : parent.unitCount,
-          cost: data.cost !== undefined ? data.cost : parent.cost,
-          quoteAmount: data.quoteAmount !== undefined ? data.quoteAmount : parent.quoteAmount,
-          estimatedBudget:
-            (data.quoteAmount !== undefined ? data.quoteAmount : parent.quoteAmount) ||
-            (data.cost !== undefined ? data.cost : parent.cost) ||
-            parent.estimatedBudget,
-          parentId: parent.id,
-          phaseNumber: 1,
-          phaseName: phase1Name,
-        },
-        relationLoadStrategy: "join",
-        include: projectInclude,
       });
-
-      await prisma.projectMilestone.updateMany({
-        where: { projectId: parent.id },
-        data: { projectId: phase1.id },
-      });
-      await prisma.salesTask.updateMany({
-        where: { projectId: parent.id },
-        data: { projectId: phase1.id },
-      });
-
-      // 若有指定預定進場日或安裝天數，連動同步 phase1 的 6-1 ~ 6-5 里程碑
-      const phase1Expected = data.expectedDate !== undefined ? data.expectedDate : dateValue(parent.expectedDate);
-      if (data.expectedDate || data.installDays !== undefined) {
-        const defaultDays = await ConfigService.getMilestoneDefaultDays();
-        await syncInstallMilestonesByExpectedDate(prisma, phase1.id, phase1Expected, defaultDays, data.installDays);
+      if (!parent) {
+        throw new BadRequestError("找不到母案場");
+      }
+      if (parent.parentId) {
+        throw new BadRequestError("分期子案不可再拆立分期");
       }
 
-      // 若有指定立帳日期且 7-2 尚未完成，連動同步 phase1 的 7-2 里程碑
-      let billingInfo = resolveBillingInfoFromMilestones(parent.milestones);
-      if (data.billingDate !== undefined) {
-        const m72 = await prisma.projectMilestone.findFirst({
-          where: { projectId: phase1.id, stageCode: "7-2" },
-          select: { id: true, status: true, plannedDueDate: true, actualDueDate: true },
+      if (data.salesRepId && data.salesRepId !== parent.salesRepId) {
+        const rep = await tx.user.findUnique({
+          where: { id: data.salesRepId },
+          select: { role: true },
         });
-        if (m72 && m72.status !== MilestoneStatus.COMPLETED) {
-          const nextBillingDate = data.billingDate
-            ? new Date(`${data.billingDate.slice(0, 10)}T00:00:00.000Z`)
-            : null;
-          await prisma.projectMilestone.update({
-            where: { id: m72.id },
-            data: { plannedDueDate: nextBillingDate },
-          });
-          billingInfo = resolveBillingInfoFromMilestones([
-            { stageCode: "7-2", status: m72.status, plannedDueDate: nextBillingDate, actualDueDate: m72.actualDueDate },
-          ]);
-        } else if (m72) {
-          billingInfo = resolveBillingInfoFromMilestones([{ stageCode: "7-2", ...m72 }]);
+        if (rep && (rep.role === "ADMIN" || rep.role === "LEVEL_MANAGER")) {
+          throw new BadRequestError("不可指派管理者或理級主管為主責業務");
         }
       }
 
-      // 母案轉型為彙總容器，清空履約執行欄位（由各分期動態加總彙整）
-      await prisma.project.update({
-        where: { id: parent.id },
-        data: {
-          quoteAmount: null,
-          cost: null,
-          unitCount: null,
-          estimatedBudget: null,
-          expectedDate: null,
-        },
-      });
+      if (parent.phases.length === 0) {
+        const phase1Name = data.phaseName.trim() || "第 1 期";
+        const phase1ProjectName =
+          phase1Name === "第 1 期"
+            ? parent.projectName
+            : `${parent.projectName} - ${phase1Name}`;
 
-      return {
-        id: phase1.id,
-        projectName: phase1.projectName,
-        customerId: phase1.customerId,
-        customerName: phase1.customer.name,
-        customerType: customerTypeFromDatabase(phase1.customer.customerType),
-        defaultDiscount: Number(phase1.customer.defaultDiscount),
-        siteAddress: phase1.siteAddress,
-        siteCondition: phase1.siteCondition || undefined,
-        salesRepId: phase1.salesRepId,
-        salesRepName: phase1.salesRep.name,
-        customerSalesRepId: phase1.customer.salesRepId,
-        customerSalesRepName: phase1.customer.salesRep.name,
-        salesAssistantId: phase1.salesAssistantId || undefined,
-        salesAssistantName: phase1.salesAssistant?.name,
-        currentStage: phase1.currentStage,
-        isDelayed: phase1.isDelayed,
-        expectedDate: dateValue(phase1.expectedDate),
-        billingDate: billingInfo.billingDate ?? undefined,
-        isBillingCompleted: billingInfo.isBillingCompleted,
-        estimatedBudget: phase1.estimatedBudget != null ? Number(phase1.estimatedBudget) : undefined,
-        unitCount: phase1.unitCount ?? undefined,
-        cost: phase1.cost != null ? Number(phase1.cost) : undefined,
-        quoteAmount: phase1.quoteAmount != null ? Number(phase1.quoteAmount) : undefined,
-        parentId: phase1.parentId ?? undefined,
-        phaseNumber: phase1.phaseNumber ?? undefined,
-        phaseName: phase1.phaseName ?? undefined,
-      };
-    } else {
+        const phase1 = await tx.project.create({
+          data: {
+            projectName: phase1ProjectName,
+            customerId: parent.customerId,
+            siteAddress: parent.siteAddress,
+            siteCondition: parent.siteCondition,
+            salesRepId: data.salesRepId || parent.salesRepId,
+            salesAssistantId: parent.salesAssistantId,
+            currentStage: parent.currentStage,
+            isDelayed: parent.isDelayed,
+            expectedDate: data.expectedDate ? new Date(data.expectedDate) : parent.expectedDate,
+            unitCount: data.unitCount !== undefined ? data.unitCount : parent.unitCount,
+            cost: data.cost !== undefined ? data.cost : parent.cost,
+            quoteAmount: data.quoteAmount !== undefined ? data.quoteAmount : parent.quoteAmount,
+            estimatedBudget:
+              (data.quoteAmount !== undefined ? data.quoteAmount : parent.quoteAmount) ||
+              (data.cost !== undefined ? data.cost : parent.cost) ||
+              parent.estimatedBudget,
+            parentId: parent.id,
+            phaseNumber: 1,
+            phaseName: phase1Name,
+          },
+          relationLoadStrategy: "join",
+          include: projectInclude,
+        });
+
+        await tx.projectMilestone.updateMany({
+          where: { projectId: parent.id },
+          data: { projectId: phase1.id },
+        });
+        await tx.salesTask.updateMany({
+          where: { projectId: parent.id },
+          data: { projectId: phase1.id },
+        });
+
+        // 若有指定預定進場日或安裝天數，於同一交易內連動同步 phase1 的 6-1 ~ 6-5 里程碑
+        const phase1Expected = data.expectedDate !== undefined ? data.expectedDate : dateValue(parent.expectedDate);
+        if (data.expectedDate || data.installDays !== undefined) {
+          await syncInstallMilestonesByExpectedDate(tx, phase1.id, phase1Expected, defaultDays, data.installDays);
+        }
+
+        // 若有指定立帳日期且 7-2 尚未完成，於同一交易內連動同步 phase1 的 7-2 里程碑與待辦
+        let billingInfo = resolveBillingInfoFromMilestones(parent.milestones);
+        if (data.billingDate !== undefined) {
+          const m72 = await tx.projectMilestone.findFirst({
+            where: { projectId: phase1.id, stageCode: "7-2" },
+            select: { id: true, status: true, plannedDueDate: true, actualDueDate: true },
+          });
+          if (m72 && m72.status !== MilestoneStatus.COMPLETED) {
+            const nextBillingDate = data.billingDate
+              ? new Date(`${data.billingDate.slice(0, 10)}T00:00:00.000Z`)
+              : null;
+            await tx.projectMilestone.update({
+              where: { id: m72.id },
+              data: { plannedDueDate: nextBillingDate },
+            });
+            await tx.salesTask.updateMany({
+              where: { milestoneId: m72.id, isCompleted: false },
+              data: { dueDatetime: nextBillingDate || new Date() },
+            });
+            billingInfo = resolveBillingInfoFromMilestones([
+              { stageCode: "7-2", status: m72.status, plannedDueDate: nextBillingDate, actualDueDate: m72.actualDueDate },
+            ]);
+          } else if (m72) {
+            billingInfo = resolveBillingInfoFromMilestones([{ stageCode: "7-2", ...m72 }]);
+          }
+        }
+
+        // 母案轉型為彙總容器，清空履約執行欄位（由各分期動態加總彙整）
+        await tx.project.update({
+          where: { id: parent.id },
+          data: {
+            quoteAmount: null,
+            cost: null,
+            unitCount: null,
+            estimatedBudget: null,
+            expectedDate: null,
+            isDelayed: false,
+          },
+        });
+
+        const phase1InstallDays =
+          data.installDays !== undefined
+            ? data.installDays
+            : resolveInstallDaysFromMilestones(parent.milestones);
+
+        return {
+          id: phase1.id,
+          projectName: phase1.projectName,
+          customerId: phase1.customerId,
+          customerName: phase1.customer.name,
+          customerType: customerTypeFromDatabase(phase1.customer.customerType),
+          defaultDiscount: Number(phase1.customer.defaultDiscount),
+          siteAddress: phase1.siteAddress,
+          siteCondition: phase1.siteCondition || undefined,
+          salesRepId: phase1.salesRepId,
+          salesRepName: phase1.salesRep.name,
+          customerSalesRepId: phase1.customer.salesRepId,
+          customerSalesRepName: phase1.customer.salesRep.name,
+          salesAssistantId: phase1.salesAssistantId || undefined,
+          salesAssistantName: phase1.salesAssistant?.name,
+          currentStage: phase1.currentStage,
+          isDelayed: phase1.isDelayed,
+          expectedDate: dateValue(phase1.expectedDate),
+          installDays: phase1InstallDays,
+          billingDate: billingInfo.billingDate ?? undefined,
+          isBillingCompleted: billingInfo.isBillingCompleted,
+          estimatedBudget: phase1.estimatedBudget != null ? Number(phase1.estimatedBudget) : undefined,
+          unitCount: phase1.unitCount ?? undefined,
+          cost: phase1.cost != null ? Number(phase1.cost) : undefined,
+          quoteAmount: phase1.quoteAmount != null ? Number(phase1.quoteAmount) : undefined,
+          parentId: phase1.parentId ?? undefined,
+          phaseNumber: phase1.phaseNumber ?? undefined,
+          phaseName: phase1.phaseName ?? undefined,
+        };
+      }
+
       const maxPhaseNum = Math.max(0, ...parent.phases.map((p) => p.phaseNumber || 0));
       const nextPhaseNum = maxPhaseNum + 1;
       const phaseName = data.phaseName.trim() || `第 ${nextPhaseNum} 期`;
 
-      const newPhase = await ProjectService.addProject({
+      const customer = await tx.customer.findUnique({
+        where: { id: parent.customerId },
+        select: { id: true, salesRepId: true, customerType: true },
+      });
+      if (!customer) {
+        throw new BadRequestError("找不到母案場關聯客戶");
+      }
+
+      const assignedSalesRepId = data.salesRepId || parent.salesRepId || customer.salesRepId;
+      const { milestoneRows, finalStartCode, initialProjectStage } =
+        await buildStandardMilestonesAndInitialStage({
+          customerType: customer.customerType,
+          assignedSalesRepId,
+          expectedDate: data.expectedDate,
+          installDays: data.installDays,
+          billingDate: data.billingDate,
+          startStageCode: data.startStageCode,
+          defaultDays,
+          dynamicTypeStages,
+        });
+
+      return createProjectWithMilestonesInTx(tx, {
         projectName: `${parent.projectName} - ${phaseName}`,
         customerId: parent.customerId,
         siteAddress: parent.siteAddress,
         siteCondition: parent.siteCondition || undefined,
         expectedDate: data.expectedDate,
-        installDays: data.installDays,
-        billingDate: data.billingDate,
         unitCount: data.unitCount,
         cost: data.cost,
         quoteAmount: data.quoteAmount,
-        salesRepId: data.salesRepId || parent.salesRepId,
-        startStageCode: data.startStageCode,
         parentId: parent.id,
         phaseNumber: nextPhaseNum,
         phaseName,
+        assignedSalesRepId,
+        milestoneRows,
+        finalStartCode,
+        initialProjectStage,
       });
-
-      return newPhase!;
-    }
+    }, TRANSACTION_OPTIONS);
   },
 
   async updateProject(id: string, data: {
     projectName?: string;
     customerId?: string;
     siteAddress?: string;
-    siteCondition?: string;
-    expectedDate?: string;
+    siteCondition?: string | null;
+    expectedDate?: string | null;
     installDays?: number;
     billingDate?: string | null;
     unitCount?: number | null;
@@ -824,6 +919,8 @@ export const ProjectService = {
       select: {
         salesRepId: true,
         expectedDate: true,
+        cost: true,
+        quoteAmount: true,
         parentId: true,
         customer: { select: { customerType: true } },
         _count: { select: { phases: true, milestones: true } },
@@ -871,6 +968,29 @@ export const ProjectService = {
       existing._count.phases === 0 &&
       existing._count.milestones === 0;
 
+    const nextQuoteForBudget =
+      data.quoteAmount !== undefined
+        ? data.quoteAmount
+        : existing.quoteAmount != null
+          ? Number(existing.quoteAmount)
+          : null;
+    const nextCostForBudget =
+      data.cost !== undefined
+        ? data.cost
+        : existing.cost != null
+          ? Number(existing.cost)
+          : null;
+    const syncedEstimatedBudget =
+      data.estimatedBudget !== undefined
+        ? data.estimatedBudget
+        : data.quoteAmount !== undefined || data.cost !== undefined
+          ? (nextQuoteForBudget !== null
+              ? nextQuoteForBudget
+              : data.quoteAmount === null
+                ? null
+                : nextCostForBudget)
+          : undefined;
+
     const updateData: Prisma.ProjectUncheckedUpdateInput = {
       ...(data.projectName !== undefined ? { projectName: data.projectName } : {}),
       ...(data.customerId !== undefined ? { customerId: data.customerId } : {}),
@@ -880,7 +1000,7 @@ export const ProjectService = {
       ...(data.unitCount !== undefined ? { unitCount: data.unitCount } : {}),
       ...(data.cost !== undefined ? { cost: data.cost } : {}),
       ...(data.quoteAmount !== undefined ? { quoteAmount: data.quoteAmount } : {}),
-      ...(data.estimatedBudget !== undefined ? { estimatedBudget: data.estimatedBudget } : {}),
+      ...(syncedEstimatedBudget !== undefined ? { estimatedBudget: syncedEstimatedBudget } : {}),
       ...(data.salesAssistantId !== undefined ? { salesAssistantId: data.salesAssistantId || null } : {}),
       ...(data.salesRepId ? { salesRepId: data.salesRepId } : {}),
       ...(data.phaseName !== undefined ? { phaseName: data.phaseName } : {}),
@@ -1079,6 +1199,7 @@ export const ProjectService = {
       }
 
       if (target.parentId) {
+        await lockProjectInTx(tx, target.parentId);
         const siblingCount = await tx.project.count({
           where: { parentId: target.parentId },
         });

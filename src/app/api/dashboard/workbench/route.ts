@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { DataService } from "@/lib/data-service";
 import { ScheduleEngine } from "@/lib/schedule-engine";
 import { MILESTONE_STAGE_LABELS, resolveBillingInfoFromMilestones, resolveInstallDaysFromMilestones } from "@/lib/constants";
-import { getUserFromRequest } from "@/lib/access-control";
+import { canUserAccessPath, getUserFromRequest } from "@/lib/access-control";
 import { handleApiError } from "@/lib/errors";
+import { rollupParentProjectFields } from "@/lib/project-rollup";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +18,9 @@ export async function GET(req: NextRequest) {
         { error: hasCookie ? "登入已失效，請重新登入" : "請先登入" },
         { status: 401 }
       );
+    }
+    if (!(await canUserAccessPath(user.id, "/api/dashboard/workbench", "GET"))) {
+      return NextResponse.json({ error: "目前層級無權存取案場筆記" }, { status: 403 });
     }
     const currentUser = { id: user.id, name: user.name, role: user.role };
 
@@ -154,46 +158,10 @@ export async function GET(req: NextRequest) {
         childPhases.sort((a, b) => (a.phaseNumber || 0) - (b.phaseNumber || 0));
 
         if (childPhases.length > 0) {
-          const totalQuote = childPhases.reduce((sum, c) => sum + (Number(c.quoteAmount) || Number(c.totalAmount) || 0), 0);
-          const totalCost = childPhases.reduce((sum, c) => sum + (Number(c.cost) || 0), 0);
-          const totalUnits = childPhases.reduce((sum, c) => sum + (Number(c.unitCount) || 0), 0);
-
-          let rolledColor: "RED" | "YELLOW" | "GREEN" | "GRAY" = "GREEN";
-          let rolledLabel = "正常";
-          if (childPhases.some((c) => c.trafficLight.color === "RED")) {
-            rolledColor = "RED";
-            rolledLabel = "逾";
-          } else if (childPhases.some((c) => c.trafficLight.color === "YELLOW")) {
-            rolledColor = "YELLOW";
-            rolledLabel = "即將到期";
-          } else if (childPhases.every((c) => c.trafficLight.color === "GRAY")) {
-            rolledColor = "GRAY";
-            rolledLabel = "已結案";
-          }
-
-          const isAnyDelayed = childPhases.some((c) => c.isDelayed);
-          const isAllClosed = childPhases.every((c) => c.isClosed);
-          const upcomingDates = childPhases
-            .map((c) => c.expectedDate)
-            .filter(Boolean)
-            .sort();
-          const upcomingBillingDates = childPhases
-            .map((c) => c.billingDate)
-            .filter((d): d is string => Boolean(d))
-            .sort();
-
+          const rolled = rollupParentProjectFields(parent, childPhases);
           return {
             ...parent,
-            quoteAmount: totalQuote,
-            totalAmount: totalQuote || null,
-            cost: totalCost,
-            unitCount: totalUnits,
-            isDelayed: isAnyDelayed,
-            isClosed: isAllClosed,
-            expectedDate: upcomingDates[0] || "",
-            billingDate: upcomingBillingDates[0] || "",
-            isBillingCompleted: childPhases.every((c) => c.isBillingCompleted),
-            trafficLight: { color: rolledColor, label: rolledLabel, daysDiff: 0 },
+            ...rolled,
             phases: childPhases,
           };
         }

@@ -413,6 +413,7 @@ export default function AdminPage() {
       if (!res.ok) throw new Error("儲存欄位設定失敗");
       const result = await res.json() as { columns?: ColumnItemDTO[] };
       if (Array.isArray(result.columns)) setColumns(result.columns);
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.columnConfig });
       setNotice("案件清單顯示項目與順序已成功儲存至全域設定！");
     } catch (err) {
       setError(err instanceof Error ? err.message : "儲存欄位設定失敗");
@@ -436,6 +437,7 @@ export default function AdminPage() {
       if (!res.ok) throw new Error("儲存預設天數失敗");
       const result = await res.json() as { stageDays?: Record<string, number> };
       setStageDays(normalizeMilestoneDefaultDays(result.stageDays ?? normalizedDays));
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.milestoneDefaultDays });
       setNotice("各階段進度預設天數已成功更新！");
     } catch (err) {
       setError(err instanceof Error ? err.message : "儲存預設天數失敗");
@@ -497,6 +499,7 @@ export default function AdminPage() {
         })) }),
       });
       if (!response.ok) throw new Error("儲存頁面權限失敗");
+      queryClient.invalidateQueries({ queryKey: QUERY_KEYS.session });
       setNotice("各層級頁面權限已儲存。");
       await loadAdminData();
     } catch (saveError) {

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getUserFromRequest } from "@/lib/access-control";
+import { canUserAccessPath, getUserFromRequest } from "@/lib/access-control";
 import { DataService } from "@/lib/data-service";
 import { handleApiError } from "@/lib/errors";
 
@@ -16,6 +16,12 @@ export async function GET(req: NextRequest) {
       return NextResponse.json(
         { success: false, error: "請先登入", pinnedProjectIds: [] },
         { status: 401 }
+      );
+    }
+    if (!(await canUserAccessPath(user.id, "/api/projects/pinned", req.method))) {
+      return NextResponse.json(
+        { success: false, error: "目前層級無權存取置頂專案清單", pinnedProjectIds: [] },
+        { status: 403 }
       );
     }
 

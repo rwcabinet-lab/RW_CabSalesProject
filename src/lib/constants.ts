@@ -66,7 +66,7 @@ export const MILESTONE_STAGE_LABELS: Record<MilestoneStageCode, string> = {
   "2-3": "圖面索取",
   "2-4": "丈量",
   "2-5": "場勘",
-  // ③ 設計提案/報價/簽約
+  // ③ 提案/報價/簽約
   "3-1": "設計圖",
   "3-2": "報價單",
   "3-3": "提案簡報製作",
@@ -506,7 +506,7 @@ export const DEFAULT_PROJECT_COLUMNS = [
   { key: "trafficLight", label: "狀態", visible: true, order: 0 },
   { key: "projectName", label: "案場 工地", visible: true, order: 1 },
   { key: "customer", label: "客戶 折數", visible: true, order: 2 },
-  { key: "salesRep", label: "業務 業助", visible: true, order: 3 },
+  { key: "salesRep", label: "業務 案場業助", visible: true, order: 3 },
   { key: "stageProgress", label: "階段 進度", visible: true, order: 4 },
   { key: "quoteAndUnits", label: "報價 戶數", visible: true, order: 5 },
   { key: "expectedDate", label: "進場日", visible: true, order: 6 },
@@ -519,7 +519,7 @@ export const PROJECT_COLUMN_HEADER_LINES: Record<string, { primary: string; seco
   trafficLight: { primary: "狀態" },
   projectName: { primary: "案場", secondary: "工地" },
   customer: { primary: "客戶", secondary: "折數" },
-  salesRep: { primary: "業務", secondary: "業助" },
+  salesRep: { primary: "業務", secondary: "案場業助" },
   stageProgress: { primary: "階段", secondary: "進度" },
   quoteAndUnits: { primary: "報價", secondary: "戶數" },
   expectedDate: { primary: "進場日" },
@@ -576,7 +576,7 @@ export function normalizeProjectColumns(value: unknown) {
       return { ...column, ...saved, label: column.label, visible: saved.visible !== false };
     }
     if (column.key === "billingDate") {
-      // 既有儲存配置未包含立帳日期時，預設安插於「預定進場」正後方
+      // 既有儲存配置未包含立帳日期時，預設安插於「進場日」正後方
       const expectedOrder = savedByKey.get("expectedDate")?.order;
       if (typeof expectedOrder === "number") {
         return { ...column, order: expectedOrder + 0.5 };

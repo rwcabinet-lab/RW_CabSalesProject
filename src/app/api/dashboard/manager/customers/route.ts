@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getUserFromRequest } from "@/lib/access-control";
+import { canUserAccessPath, getUserFromRequest } from "@/lib/access-control";
 import { prisma } from "@/lib/prisma";
 import type { CustomerStatsDashboardDTO } from "@/types/dto";
 import { handleApiError } from "@/lib/errors";
@@ -13,8 +13,9 @@ export async function GET(req: NextRequest) {
     if (!user) {
       return NextResponse.json({ error: "請先登入" }, { status: 401 });
     }
-    if (!["ADMIN", "LEVEL_MANAGER", "SALES_MANAGER"].includes(user.role)) {
-      return NextResponse.json({ error: "僅主管層級可查閱客戶營運統計" }, { status: 403 });
+    const allowed = await canUserAccessPath(user.id, "/api/dashboard/manager/customers", "GET");
+    if (!allowed) {
+      return NextResponse.json({ error: "目前權限無法查閱客戶營運統計" }, { status: 403 });
     }
 
     // 利用 SQL 關聯查詢一次性取得客戶與案場摘要，並僅單獨撈取簽約里程碑 ID，徹底消除全資料表里程碑載入至記憶體的 OOM 隱患
@@ -24,6 +25,7 @@ export async function GET(req: NextRequest) {
         include: {
           salesRep: { select: { id: true, name: true } },
           projects: {
+            where: { phases: { none: {} } },
             select: {
               id: true,
               projectName: true,

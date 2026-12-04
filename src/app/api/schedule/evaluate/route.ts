@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DataService } from "@/lib/data-service";
-import { getUserFromRequest } from "@/lib/access-control";
+import { canUserAccessPath, getUserFromRequest } from "@/lib/access-control";
 import { handleApiError } from "@/lib/errors";
 
 export async function POST(req: NextRequest) {
   try {
     const user = await getUserFromRequest(req);
     if (!user) return NextResponse.json({ error: "請先登入" }, { status: 401 });
+    if (!(await canUserAccessPath(user.id, "/api/schedule/evaluate", req.method))) {
+      return NextResponse.json({ error: "目前層級無權執行時程檢核" }, { status: 403 });
+    }
 
     const summary = await DataService.evaluateAllSchedules();
     return NextResponse.json({
@@ -23,6 +26,9 @@ export async function GET(req: NextRequest) {
   try {
     const user = await getUserFromRequest(req);
     if (!user) return NextResponse.json({ error: "請先登入" }, { status: 401 });
+    if (!(await canUserAccessPath(user.id, "/api/schedule/evaluate", req.method))) {
+      return NextResponse.json({ error: "目前層級無權執行時程檢核" }, { status: 403 });
+    }
 
     const summary = await DataService.evaluateAllSchedules();
     return NextResponse.json({

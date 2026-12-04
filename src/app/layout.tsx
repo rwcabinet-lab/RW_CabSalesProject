@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { Navbar } from "@/components/layout/Navbar";
+import { PageAccessGuard } from "@/components/layout/PageAccessGuard";
 import { QueryProvider } from "@/components/providers/QueryProvider";
 import { ToastContainer } from "@/components/ui/ToastContainer";
 import { SectionHelpModal } from "@/components/common/SectionHelpModal";
@@ -42,7 +43,7 @@ export default function RootLayout({
         <QueryProvider>
           <Navbar />
           <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
-            {children}
+            <PageAccessGuard>{children}</PageAccessGuard>
           </main>
           <ToastContainer />
           <SectionHelpModal />
