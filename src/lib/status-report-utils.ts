@@ -241,3 +241,23 @@ export function buildStatusReportCsv(report: ManagerProjectStatusReportDTO): str
 
   return csv;
 }
+
+/**
+ * 判斷里程碑是否屬於「已完成且未略過」之 6-3 收尾進度：
+ * - 必須為 stageCode === "6-3" 且 status === "COMPLETED"
+ * - 必須具有實際完成日（actualDueDate != null）且備註不含「【已略過】」
+ */
+export function isNonSkippedWrapUpMilestone(milestone: {
+  stageCode: string;
+  status: string;
+  actualDueDate: Date | string | null;
+  notes?: string | null;
+}): boolean {
+  if (milestone.stageCode !== "6-3" || milestone.status !== "COMPLETED") {
+    return false;
+  }
+  if (!milestone.actualDueDate) {
+    return false;
+  }
+  return !(milestone.notes || "").includes("【已略過】");
+}

@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { DataService } from "@/lib/data-service";
-import { AUDIT_STAGE_CODES, parseInstallDaysInput } from "@/lib/constants";
+import {
+  AUDIT_STAGE_CODES,
+  isValidWrapUpNotes,
+  parseInstallDaysInput,
+  requiresWrapUpNotes,
+  WRAP_UP_NOTES_ERROR,
+} from "@/lib/constants";
 import { canUserAccessPath, canUserAccessProject, getUserFromRequest, isManagerRole } from "@/lib/access-control";
 import { handleApiError } from "@/lib/errors";
 
@@ -199,6 +205,13 @@ export async function PATCH(req: NextRequest) {
     if (isCompleted && task.milestoneId) {
       const targetMs = combined?.milestones.find((m) => m.id === task.milestoneId);
       const stageCode = targetMs?.stageCode ?? null;
+      if (
+        targetMs?.status !== "COMPLETED" &&
+        requiresWrapUpNotes(stageCode) &&
+        !isValidWrapUpNotes(resultNotes)
+      ) {
+        return NextResponse.json({ error: WRAP_UP_NOTES_ERROR }, { status: 400 });
+      }
       if (stageCode && AUDIT_STAGE_CODES.has(stageCode)) {
         const isReviewer =
           ["ADMIN", "LEVEL_MANAGER", "SALES_MANAGER"].includes(user.role) ||

@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   X,
   MoreVertical,
+  RotateCcw,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useManagerProjectStatusQuery } from "@/hooks/useQueries";
@@ -21,6 +22,7 @@ import {
   getCurrentTaiwanYearMonth,
   getReportYearOptions,
 } from "@/lib/status-report-utils";
+import { PROJECT_STAGE_LABELS } from "@/lib/constants";
 import type {
   ManagerProjectStatusReportDTO,
   ProjectStatusItemDTO,
@@ -55,6 +57,12 @@ export function ManagerProjectStatusReport() {
   const [regionFilter, setRegionFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [stageView, setStageView] = useState<"ALL" | "SIGNED" | "ESTIMATING" | "QUOTED">("ALL");
+
+  // 收尾檢討清單篩選狀態（比照案件總覽）
+  const [wrapUpSearch, setWrapUpSearch] = useState<string>("");
+  const [wrapUpRegionFilter, setWrapUpRegionFilter] = useState<string>("ALL");
+  const [wrapUpSalesFilter, setWrapUpSalesFilter] = useState<string>("ALL");
+  const [wrapUpStageFilter, setWrapUpStageFilter] = useState<"ALL" | "ACTIVE" | "BILLED">("ALL");
 
   // 目標設定彈窗
   const [targetModalOpen, setTargetModalOpen] = useState(false);
@@ -95,6 +103,48 @@ export function ManagerProjectStatusReport() {
     gather(report.quotedSection.yearlyGroups);
     return Array.from(set).sort();
   }, [report]);
+
+  const wrapUpReviewItems = useMemo(() => report?.wrapUpReviewItems ?? [], [report]);
+
+  const wrapUpRegions = useMemo(() => {
+    const set = new Set<string>();
+    wrapUpReviewItems.forEach((item) => item.region && set.add(item.region));
+    return Array.from(set).sort();
+  }, [wrapUpReviewItems]);
+
+  const wrapUpSalesReps = useMemo(() => {
+    const set = new Set<string>();
+    wrapUpReviewItems.forEach((item) => item.salesRepName && set.add(item.salesRepName));
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "zh-Hant"));
+  }, [wrapUpReviewItems]);
+
+  const filteredWrapUpItems = useMemo(() => {
+    const q = wrapUpSearch.trim().toLowerCase();
+    return wrapUpReviewItems.filter((item) => {
+      if (wrapUpRegionFilter !== "ALL" && item.region !== wrapUpRegionFilter) return false;
+      if (wrapUpSalesFilter !== "ALL" && item.salesRepName !== wrapUpSalesFilter) return false;
+      const isBilled = ["BILLED", "CLOSED", "DONE"].includes(item.currentStage);
+      if (wrapUpStageFilter === "ACTIVE" && isBilled) return false;
+      if (wrapUpStageFilter === "BILLED" && !isBilled) return false;
+      if (q) {
+        const hit =
+          item.projectName.toLowerCase().includes(q) ||
+          item.customerName.toLowerCase().includes(q) ||
+          item.salesRepName.toLowerCase().includes(q) ||
+          item.region.toLowerCase().includes(q) ||
+          item.wrapUpNotes.toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [wrapUpReviewItems, wrapUpSearch, wrapUpRegionFilter, wrapUpSalesFilter, wrapUpStageFilter]);
+
+  const resetWrapUpFilters = () => {
+    setWrapUpSearch("");
+    setWrapUpRegionFilter("ALL");
+    setWrapUpSalesFilter("ALL");
+    setWrapUpStageFilter("ALL");
+  };
 
   // 過濾邏輯（地區與關鍵字）
   const filterProjects = useCallback(
@@ -968,6 +1018,163 @@ export function ManagerProjectStatusReport() {
             </div>
           </div>
         )}
+      </div>
+
+      {/* ================= 收尾檢討清單（非略過完成之 6-3 收尾案件） ================= */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="bg-amber-900 text-white px-6 py-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <h3 className="text-lg font-extrabold tracking-wide">
+              收尾檢討清單（已完成且未略過之 6-3 收尾案件）
+            </h3>
+            <span className="inline-flex items-center rounded-full bg-amber-800/80 px-2.5 py-0.5 text-xs font-bold text-amber-100">
+              共 {filteredWrapUpItems.length} 筆
+              {filteredWrapUpItems.length !== wrapUpReviewItems.length
+                ? ` / 總計 ${wrapUpReviewItems.length} 筆`
+                : ""}
+            </span>
+          </div>
+          <p className="text-xs text-amber-100/90">
+            供主管會議檢討各案現場收尾處理內容與原因（不含略過收尾之案件）
+          </p>
+        </div>
+
+        {/* 比照案件總覽之篩選工具列 */}
+        <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-3 print:hidden">
+          <div className="relative flex-1 min-w-[220px] max-w-sm">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={wrapUpSearch}
+              onChange={(e) => setWrapUpSearch(e.target.value)}
+              placeholder="搜尋案場、客戶、業務或收尾內容..."
+              className="w-full h-8 pl-8 pr-2.5 rounded border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-amber-500 focus:outline-hidden"
+            />
+          </div>
+
+          <label className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
+            地區：
+            <select
+              value={wrapUpRegionFilter}
+              onChange={(e) => setWrapUpRegionFilter(e.target.value)}
+              className="h-8 rounded border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800"
+            >
+              <option value="ALL">全部地區</option>
+              {wrapUpRegions.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
+            業務：
+            <select
+              value={wrapUpSalesFilter}
+              onChange={(e) => setWrapUpSalesFilter(e.target.value)}
+              className="h-8 rounded border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800"
+            >
+              <option value="ALL">全部業務</option>
+              {wrapUpSalesReps.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
+            階段：
+            <select
+              value={wrapUpStageFilter}
+              onChange={(e) => setWrapUpStageFilter(e.target.value as "ALL" | "ACTIVE" | "BILLED")}
+              className="h-8 rounded border border-slate-300 bg-white px-2 text-xs font-medium text-slate-800"
+            >
+              <option value="ALL">全部狀態</option>
+              <option value="ACTIVE">進行中案件</option>
+              <option value="BILLED">已結案</option>
+            </select>
+          </label>
+
+          <button
+            type="button"
+            onClick={resetWrapUpFilters}
+            className={`inline-flex h-8 items-center gap-1.5 px-2.5 rounded border text-xs font-semibold transition-colors ${
+              wrapUpSearch.trim() ||
+              wrapUpRegionFilter !== "ALL" ||
+              wrapUpSalesFilter !== "ALL" ||
+              wrapUpStageFilter !== "ALL"
+                ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                : "border-slate-300 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+            }`}
+            title="回復預設篩選條件"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            回復預設
+          </button>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left border-collapse">
+            <thead>
+              <tr className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200 text-xs">
+                <th className="py-3 px-4 border-r border-slate-200">案場名稱</th>
+                <th className="py-3 px-4 border-r border-slate-200">客戶 / 地區</th>
+                <th className="py-3 px-4 border-r border-slate-200 text-center w-28">主責業務</th>
+                <th className="py-3 px-4 border-r border-slate-200 text-center w-32">目前階段</th>
+                <th className="py-3 px-4 border-r border-slate-200 text-center w-32">收尾完成日</th>
+                <th className="py-3 px-4 min-w-[280px]">收尾處理內容或原因</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 text-slate-800">
+              {filteredWrapUpItems.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-slate-400 text-sm">
+                    目前尚無符合篩選條件之收尾檢討案件
+                  </td>
+                </tr>
+              ) : (
+                filteredWrapUpItems.map((item) => {
+                  const stageLabel =
+                    ["BILLED", "CLOSED", "DONE"].includes(item.currentStage)
+                      ? "已結案"
+                      : PROJECT_STAGE_LABELS[item.currentStage] || item.currentStage;
+                  return (
+                    <tr key={item.id} className="hover:bg-amber-50/30 transition-colors">
+                      <td className="py-3 px-4 border-r border-slate-200 font-bold text-slate-900">
+                        <Link
+                          href={`/projects/${item.id}/milestones`}
+                          className="hover:text-blue-600 hover:underline transition-colors"
+                        >
+                          {item.projectName}
+                        </Link>
+                      </td>
+                      <td className="py-3 px-4 border-r border-slate-200">
+                        <div className="font-medium text-slate-800">{item.customerName}</div>
+                        <div className="text-xs text-slate-500 mt-0.5">{item.region}</div>
+                      </td>
+                      <td className="py-3 px-4 border-r border-slate-200 text-center font-medium text-slate-700">
+                        {item.salesRepName}
+                      </td>
+                      <td className="py-3 px-4 border-r border-slate-200 text-center">
+                        <span className="inline-block rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+                          {stageLabel}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 border-r border-slate-200 text-center font-mono text-xs font-semibold text-slate-700">
+                        {item.wrapUpCompletedAt}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">
+                        {item.wrapUpNotes || "—"}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       {/* 彈窗：目標設定 */}

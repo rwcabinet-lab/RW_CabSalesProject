@@ -13,7 +13,12 @@ import {
   MILESTONE_STAGE_LABELS,
   STANDARD_MILESTONE_STAGE_CODES,
   isJumpableStageCode,
+  isValidWrapUpNotes,
   parseInstallDaysInput,
+  requiresWrapUpNotes,
+  WRAP_UP_NOTES_ERROR,
+  WRAP_UP_NOTES_MIN_LENGTH,
+  WRAP_UP_NOTES_PLACEHOLDER,
 } from "@/lib/constants";
 import type { ApiResponse, MilestoneDTO, TaskDTO, UserDTO, WorkbenchDashboardDTO, WorkbenchProjectDTO } from "@/types/dto";
 
@@ -182,6 +187,7 @@ export function WorkbenchCompleteTaskModal({ onInvalidate }: CompleteTaskModalPr
   const isDrawingConfirm =
     taskToComplete.milestoneStageCode === "4-5" ||
     Boolean(taskToComplete.milestoneId && taskToComplete.subject === "對圖");
+  const isWrapUpTask = Boolean(taskToComplete.milestoneId) && requiresWrapUpNotes(taskToComplete.milestoneStageCode);
 
   const handleCompleteTask = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -202,6 +208,10 @@ export function WorkbenchCompleteTaskModal({ onInvalidate }: CompleteTaskModalPr
     }
     if (isDrawingConfirm && !completionDate.trim()) {
       setCompletionError("請設定預定出貨日期");
+      return;
+    }
+    if (isWrapUpTask && !isValidWrapUpNotes(completionNotes)) {
+      setCompletionError(WRAP_UP_NOTES_ERROR);
       return;
     }
 
@@ -281,12 +291,13 @@ export function WorkbenchCompleteTaskModal({ onInvalidate }: CompleteTaskModalPr
           </label>
         )}
         <label className="block text-sm font-semibold">
-          完成備註
+          {isWrapUpTask ? `完成備註 *（必填，至少 ${WRAP_UP_NOTES_MIN_LENGTH} 個字）` : "完成備註"}
           <textarea
             value={completionNotes}
             onChange={(e) => setCompletionNotes(e.target.value)}
             rows={5}
-            placeholder="請填寫完成結果或處理備註"
+            required={isWrapUpTask}
+            placeholder={isWrapUpTask ? WRAP_UP_NOTES_PLACEHOLDER : "請填寫完成結果或處理備註"}
             className="mt-2 w-full rounded border p-2 font-normal"
           />
         </label>
@@ -453,6 +464,18 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
       : 0;
   const canShowSkipCheckbox =
     canJumpOrSkip && isJumpableStageCode(currentStageCode);
+  const crossesWrapUpInJump =
+    isJumpMode && selectedTargetMilestone && fetchedCurrentIdx >= 0
+      ? projectMilestones.some(
+          (m, idx) =>
+            idx >= fetchedCurrentIdx &&
+            idx < projectMilestones.findIndex((x) => x.id === selectedTargetMilestone.id) &&
+            m.status !== "COMPLETED" &&
+            requiresWrapUpNotes(m.stageCode),
+        )
+      : false;
+  const wrapUpNotesRequired =
+    !skipChecked && (isJumpMode ? crossesWrapUpInJump : requiresWrapUpNotes(currentStageCode));
   const displayNextName = selectedTargetMilestone
     ? `${selectedTargetMilestone.stageCode} ${MILESTONE_STAGE_LABELS[selectedTargetMilestone.stageCode] || selectedTargetMilestone.stageCode}`
     : nextStageName;
@@ -487,6 +510,10 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
     }
     if (!isJumpMode && isDrawingConfirm && !advanceDate.trim()) {
       setAdvanceError("請設定預定出貨日期");
+      return;
+    }
+    if (wrapUpNotesRequired && !isValidWrapUpNotes(advanceNotes)) {
+      setAdvanceError(WRAP_UP_NOTES_ERROR);
       return;
     }
 
@@ -699,12 +726,13 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
         )}
 
         <label className="block text-xs font-bold text-slate-700">
-          推進備註 (選填)
+          {wrapUpNotesRequired ? `推進備註 *（必填，至少 ${WRAP_UP_NOTES_MIN_LENGTH} 個字）` : "推進備註 (選填)"}
           <textarea
             value={advanceNotes}
             onChange={(e) => setAdvanceNotes(e.target.value)}
             rows={3}
-            placeholder="請填寫此階段推進結果、業主確認事項或備註說明..."
+            required={wrapUpNotesRequired}
+            placeholder={wrapUpNotesRequired ? WRAP_UP_NOTES_PLACEHOLDER : "請填寫此階段推進結果、業主確認事項或備註說明..."}
             className="mt-1.5 w-full rounded-lg border border-slate-300 p-2 text-xs font-normal focus:ring-2 focus:ring-blue-500 focus:outline-none"
           />
         </label>

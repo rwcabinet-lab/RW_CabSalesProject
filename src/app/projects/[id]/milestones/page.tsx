@@ -34,6 +34,11 @@ import {
   MILESTONE_DEFAULT_DAYS,
   MILESTONE_STAGE_LABELS,
   MILESTONE_STAGE_HINTS,
+  WRAP_UP_NOTES_ERROR,
+  WRAP_UP_NOTES_MIN_LENGTH,
+  WRAP_UP_NOTES_PLACEHOLDER,
+  isValidWrapUpNotes,
+  requiresWrapUpNotes,
   PHASE_LABELS,
   PROJECT_STAGE_LABELS,
   STAGE_CODE_TO_PHASE,
@@ -698,6 +703,10 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
       toast.error("請設定預定出貨日期");
       return;
     }
+    if (requiresWrapUpNotes(completionModal.milestone.stageCode, isSkip) && !isValidWrapUpNotes(completionModal.notes)) {
+      toast.error(WRAP_UP_NOTES_ERROR);
+      return;
+    }
     setAdvancing(true);
     try {
       const res = await fetch(`/api/projects/${projectId}/milestones`, {
@@ -750,6 +759,18 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
   const handleJump = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!jumpModal) return;
+    {
+      const crossesWrapUp = sortedAllMilestones.some(
+        (m) =>
+          m.status !== "COMPLETED" &&
+          m.stageOrder < jumpModal.milestone.stageOrder &&
+          requiresWrapUpNotes(m.stageCode),
+      );
+      if (!jumpModal.skip && crossesWrapUp && !isValidWrapUpNotes(jumpModal.notes)) {
+        toast.error(WRAP_UP_NOTES_ERROR);
+        return;
+      }
+    }
     setJumping(true);
     try {
       const res = await fetch(`/api/projects/${projectId}/milestones`, {
@@ -1984,13 +2005,24 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
               )}
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  {completionModal.skip ? "略過備註說明（選填）" : "執行備註說明"}
+                  {completionModal.skip
+                    ? "略過備註說明（選填）"
+                    : requiresWrapUpNotes(completionModal.milestone.stageCode)
+                      ? `執行備註說明 *（必填，至少 ${WRAP_UP_NOTES_MIN_LENGTH} 個字）`
+                      : "執行備註說明"}
                 </label>
                 <textarea
                   rows={3}
                   value={completionModal.notes}
                   onChange={(e) => setCompletionModal({ ...completionModal, notes: e.target.value })}
-                  placeholder={completionModal.skip ? "如：客戶已自備圖面，此步驟不須執行" : "如：圖面已全數確認完畢，客戶已簽認"}
+                  required={requiresWrapUpNotes(completionModal.milestone.stageCode, completionModal.skip)}
+                  placeholder={
+                    completionModal.skip
+                      ? "如：客戶已自備圖面，此步驟不須執行"
+                      : requiresWrapUpNotes(completionModal.milestone.stageCode)
+                        ? WRAP_UP_NOTES_PLACEHOLDER
+                        : "如：圖面已全數確認完畢，客戶已簽認"
+                  }
                   className="w-full border rounded p-2 text-xs"
                 />
               </div>
@@ -2011,6 +2043,8 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
         const crossedItems = sortedAllMilestones.filter(
           (m) => m.status !== "COMPLETED" && m.stageOrder < jumpModal.milestone.stageOrder,
         );
+        const jumpWrapUpRequired =
+          !jumpModal.skip && crossedItems.some((m) => requiresWrapUpNotes(m.stageCode));
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
             <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
@@ -2057,12 +2091,17 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                   </div>
                 )}
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">跳轉備註說明（選填）</label>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    {jumpWrapUpRequired
+                      ? `跳轉備註說明 *（跨過收尾未略過，必填至少 ${WRAP_UP_NOTES_MIN_LENGTH} 個字）`
+                      : "跳轉備註說明（選填）"}
+                  </label>
                   <textarea
                     rows={2}
                     value={jumpModal.notes}
                     onChange={(e) => setJumpModal({ ...jumpModal, notes: e.target.value })}
-                    placeholder="如：既有舊案匯入，直接進入此階段"
+                    required={jumpWrapUpRequired}
+                    placeholder={jumpWrapUpRequired ? WRAP_UP_NOTES_PLACEHOLDER : "如：既有舊案匯入，直接進入此階段"}
                     className="w-full border rounded p-2 text-xs"
                   />
                 </div>

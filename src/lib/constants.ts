@@ -105,6 +105,21 @@ export const MILESTONE_STAGE_HINTS: Partial<Record<string, string>> = {
   "4-5": "請指定預定出貨日期",
 };
 
+/** 「6-3 收尾」非略過完成時，備註須至少填寫之字數 */
+export const WRAP_UP_NOTES_MIN_LENGTH = 5;
+export const WRAP_UP_NOTES_PLACEHOLDER = "請說明收尾處理內容或原因";
+export const WRAP_UP_NOTES_ERROR = `「6-3 收尾」完成時須於備註說明收尾處理內容或原因（至少 ${WRAP_UP_NOTES_MIN_LENGTH} 個字）`;
+
+/** 判斷子進度完成時是否需強制填寫收尾備註（僅 6-3 收尾，略過除外） */
+export function requiresWrapUpNotes(stageCode: string | null | undefined, isSkip = false): boolean {
+  return stageCode === "6-3" && !isSkip;
+}
+
+/** 驗證收尾備註是否符合最少字數（去除前後空白後計算字數） */
+export function isValidWrapUpNotes(notes: unknown): boolean {
+  return typeof notes === "string" && Array.from(notes.trim()).length >= WRAP_UP_NOTES_MIN_LENGTH;
+}
+
 /** 固定工序不可拖曳對調的子進度集合（對圖 ➔ 生產 ➔ 出貨、進場安裝第一順位） */
 export const LOCKED_ORDER_STAGE_CODES = new Set<string>(["4-5", "5-1", "5-2", "6-1"]);
 

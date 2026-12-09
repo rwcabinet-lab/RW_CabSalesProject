@@ -3,7 +3,7 @@ import { canUserAccessPath, getUserFromRequest } from "@/lib/access-control";
 import { prisma } from "@/lib/prisma";
 import { MILESTONE_STAGE_LABELS, MilestoneStageCode, resolveBillingInfoFromMilestones } from "@/lib/constants";
 import { handleApiError } from "@/lib/errors";
-import { getCurrentTaiwanYearMonth, normalizeTargetConfig } from "@/lib/status-report-utils";
+import { getCurrentTaiwanYearMonth, isNonSkippedWrapUpMilestone, normalizeTargetConfig } from "@/lib/status-report-utils";
 import type {
   BillingYearlyStatsDTO,
   BillingYearSummaryDTO,
@@ -13,6 +13,7 @@ import type {
   ProjectStatusSectionDTO,
   ExecutiveReportTargetSummaryDTO,
   TargetPeriodSummaryDTO,
+  WrapUpReviewItemDTO,
 } from "@/types/dto";
 
 export const dynamic = "force-dynamic";
@@ -196,6 +197,7 @@ export async function GET(req: NextRequest) {
     const signedItems: ProjectStatusItemDTO[] = [];
     const estimatingItems: ProjectStatusItemDTO[] = [];
     const quotedItems: ProjectStatusItemDTO[] = [];
+    const wrapUpReviewItems: WrapUpReviewItemDTO[] = [];
     const billingBuckets = new Map<number, Map<number, { count: number; amount: number }>>();
 
     const addBillingStat = (billingDateStr: string | null, amount: number) => {
@@ -222,6 +224,21 @@ export async function GET(req: NextRequest) {
       const amt = Number(p.quoteAmount) || Number(p.estimatedBudget) || 0;
       const billingInfo = resolveBillingInfoFromMilestones(p.milestones);
       addBillingStat(billingInfo.billingDate, amt);
+
+      const wrapUpMs = p.milestones.find((m) => isNonSkippedWrapUpMilestone(m));
+      if (wrapUpMs && wrapUpMs.actualDueDate) {
+        wrapUpReviewItems.push({
+          id: p.id,
+          projectName: p.projectName,
+          region: extractRegion(p.siteAddress),
+          customerName: p.customer?.name || "—",
+          salesRepId: p.salesRep?.id || p.customer?.salesRep?.id || null,
+          salesRepName: p.salesRep?.name || p.customer?.salesRep?.name || "未指派",
+          currentStage: p.currentStage,
+          wrapUpCompletedAt: new Date(wrapUpMs.actualDueDate).toISOString().slice(0, 10),
+          wrapUpNotes: (wrapUpMs.notes || "").trim(),
+        });
+      }
 
       const mSigned = p.milestones.find((m) => m.stageCode === "3-6") ||
         p.milestones.find((m) => m.stageCode === "3-5" && !p.milestones.some((x) => x.stageCode === "3-6"));
@@ -398,6 +415,13 @@ export async function GET(req: NextRequest) {
       yearStats,
     };
 
+    wrapUpReviewItems.sort((a, b) => {
+      if (b.wrapUpCompletedAt !== a.wrapUpCompletedAt) {
+        return b.wrapUpCompletedAt.localeCompare(a.wrapUpCompletedAt);
+      }
+      return a.projectName.localeCompare(b.projectName, "zh-Hant");
+    });
+
     const report: ManagerProjectStatusReportDTO = {
       reportTitle: `${selectedMonth} 月份系統櫃部經營會議報告`,
       year: selectedYear,
@@ -407,6 +431,7 @@ export async function GET(req: NextRequest) {
       signedSection,
       estimatingSection,
       quotedSection,
+      wrapUpReviewItems,
     };
 
     return NextResponse.json(report);

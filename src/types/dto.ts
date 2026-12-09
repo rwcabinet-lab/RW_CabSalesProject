@@ -497,6 +497,18 @@ export interface BillingYearlyStatsDTO {
   yearStats: Record<number, BillingYearSummaryDTO>;
 }
 
+export interface WrapUpReviewItemDTO {
+  id: string;
+  projectName: string;
+  region: string;
+  customerName: string;
+  salesRepId: string | null;
+  salesRepName: string;
+  currentStage: string;
+  wrapUpCompletedAt: string;
+  wrapUpNotes: string;
+}
+
 export interface ManagerProjectStatusReportDTO {
   reportTitle: string;
   year: number;
@@ -506,5 +518,6 @@ export interface ManagerProjectStatusReportDTO {
   signedSection: ProjectStatusSectionDTO;
   estimatingSection: ProjectStatusSectionDTO;
   quotedSection: ProjectStatusSectionDTO;
+  wrapUpReviewItems: WrapUpReviewItemDTO[];
 }
 

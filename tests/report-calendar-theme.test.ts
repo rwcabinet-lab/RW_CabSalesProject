@@ -220,6 +220,7 @@ describe("報表、行事曆與主題外觀優化測試", () => {
           totalUnits: 0,
           yearlyGroups: [],
         },
+        wrapUpReviewItems: [],
       };
 
       const csv = buildStatusReportCsv(mockReport);

@@ -13,6 +13,9 @@ import {
   AUDIT_STAGE_CODES,
   STANDARD_MILESTONE_STAGE_CODES,
   isJumpableStageCode,
+  isValidWrapUpNotes,
+  requiresWrapUpNotes,
+  WRAP_UP_NOTES_ERROR,
   parseAuditSubmittedAtInput,
   parseInstallDaysInput,
   resolveBillingInfoFromMilestones,
@@ -427,6 +430,9 @@ export async function PUT(
       if (notes !== undefined && typeof notes !== "string") {
         return NextResponse.json({ error: "完成備註格式無效" }, { status: 400 });
       }
+      if (isCompleted && requiresWrapUpNotes(targetMilestone?.stageCode) && !isValidWrapUpNotes(notes)) {
+        return NextResponse.json({ error: WRAP_UP_NOTES_ERROR }, { status: 400 });
+      }
       if (isCompleted && AUDIT_STAGE_CODES.has(targetMilestone?.stageCode || "")) {
         if (!targetMilestone?.auditSubmitted) {
           return NextResponse.json({ error: "請先提交審核，再由審核人員完成此進度" }, { status: 409 });
@@ -485,6 +491,15 @@ export async function PUT(
       const isSkip = skip !== false;
       if (!isSkip && actualDueDate !== undefined && !isValidDateOnly(actualDueDate)) {
         return NextResponse.json({ error: "實際完成日格式無效" }, { status: 400 });
+      }
+      if (!isSkip) {
+        const targetIdx = initialMilestones.findIndex((m) => m.id === targetMilestone.id);
+        const crossesWrapUp = initialMilestones.some(
+          (m, idx) => idx < targetIdx && m.status !== "COMPLETED" && requiresWrapUpNotes(m.stageCode),
+        );
+        if (crossesWrapUp && !isValidWrapUpNotes(notes)) {
+          return NextResponse.json({ error: WRAP_UP_NOTES_ERROR }, { status: 400 });
+        }
       }
 
       const result = await DataService.jumpToMilestone(
@@ -592,6 +607,10 @@ export async function PUT(
       }
       const isSkip = skip === true;
       const canSkip = isManager || user.id === project.salesRepId;
+
+      if (requiresWrapUpNotes(targetMilestone?.stageCode, isSkip) && !isValidWrapUpNotes(notes)) {
+        return NextResponse.json({ error: WRAP_UP_NOTES_ERROR }, { status: 400 });
+      }
 
       if (isSkip) {
         if (!canSkip) {

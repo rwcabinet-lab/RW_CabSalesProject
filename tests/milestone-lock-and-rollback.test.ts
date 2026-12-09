@@ -308,7 +308,7 @@ describe("防撞車鎖定與回退徹底清理機制", () => {
           stageOrder: 16,
           status: MilestoneStatus.PENDING,
           priority: TaskPriority.MEDIUM,
-          plannedDueDate: new Date("2026-12-08"),
+          plannedDueDate: new Date("2099-12-08"),
           actualDueDate: null,
           notes: null,
           attachments: null,
