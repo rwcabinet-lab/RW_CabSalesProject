@@ -3,6 +3,7 @@ param(
   [string]$DumpFile = "",
   [string]$BackupRoot = "",
   [string]$DbUrl = "",
+  [switch]$PickFile,
   [switch]$SkipPreBackup,
   [switch]$Force
 )
@@ -23,6 +24,24 @@ New-Item -ItemType Directory -Force -Path $FilesDir, $LogDir | Out-Null
 $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
 try {
+  # 若指定 -PickFile，開啟 Windows 原生檔案選擇視窗挑選 .dump 備份檔
+  if ($PickFile -and (-not $DumpFile -or -not $DumpFile.Trim())) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $dialog = New-Object System.Windows.Forms.OpenFileDialog
+    $dialog.Title = "請選擇要還原的資料庫備份檔 (.dump)"
+    $dialog.InitialDirectory = $FilesDir
+    $dialog.Filter = "PostgreSQL 備份檔 (*.dump)|*.dump|所有檔案 (*.*)|*.*"
+    $dialog.Multiselect = $false
+    $dialog.CheckFileExists = $true
+
+    $result = $dialog.ShowDialog()
+    if ($result -ne [System.Windows.Forms.DialogResult]::OK -or -not $dialog.FileName) {
+      Write-Host "已取消選取備份檔案，未執行還原。" -ForegroundColor Yellow
+      exit 0
+    }
+    $DumpFile = $dialog.FileName
+  }
+
   # 若未指定備份檔，列出最近 10 筆供選擇
   if (-not $DumpFile -or -not $DumpFile.Trim()) {
     $candidates = @(Get-ChildItem -Path $FilesDir -Filter "*.dump" -File -ErrorAction SilentlyContinue |

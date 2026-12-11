@@ -1432,8 +1432,8 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                           <div>
                             <label className="block text-slate-600 mb-1 font-semibold text-xs">實際提交審核時間</label>
                             <input
-                              type="datetime-local"
-                              value={editForm.auditSubmittedAt}
+                              type="date"
+                              value={editForm.auditSubmittedAt.slice(0, 10)}
                               onChange={(e) => setEditForm({ ...editForm, auditSubmittedAt: e.target.value })}
                               className="w-full border rounded p-1.5 text-xs"
                             />
@@ -1560,7 +1560,7 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                                 milestone: m,
                                 auditSubmittedAt: m.auditSubmittedAt
                                   ? (/^\d{4}-\d{2}-\d{2}$/.test(m.auditSubmittedAt) ? `${m.auditSubmittedAt}T00:00` : m.auditSubmittedAt)
-                                  : getTaiwanDateTimeString(),
+                                  : getTaiwanDateString(),
                                 notes: currentUserId !== m.assignedToId ? `[主管/主責代送審] ` : "",
                               })}
                               className="h-7 px-2.5 flex items-center justify-center gap-1 text-xs font-bold rounded bg-purple-600 text-white hover:bg-purple-700 shadow-sm transition disabled:opacity-50"
@@ -2139,9 +2139,9 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">實際提交審核時間</label>
                 <input
-                  type="datetime-local"
+                  type="date"
                   required
-                  value={submitAuditModal.auditSubmittedAt}
+                  value={submitAuditModal.auditSubmittedAt.slice(0, 10)}
                   onChange={(e) => setSubmitAuditModal({ ...submitAuditModal, auditSubmittedAt: e.target.value })}
                   className="w-full border rounded p-2 text-xs"
                 />

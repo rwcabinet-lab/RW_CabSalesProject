@@ -6,7 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import { useShallow } from "zustand/react/shallow";
 import { QUERY_KEYS, useMilestoneDefaultDaysQuery, useSessionQuery } from "@/hooks/useQueries";
-import { getTaiwanDateString, getTaiwanDateTimeString } from "@/lib/schedule-engine";
+import { getTaiwanDateString } from "@/lib/schedule-engine";
 import { toast } from "@/stores/useToastStore";
 import {
   MILESTONE_DEFAULT_DAYS,
@@ -106,8 +106,8 @@ export function WorkbenchCreateTaskModal({ currentUserId, projects, onInvalidate
             預計完成時間
             <input
               required
-              type="datetime-local"
-              value={newTaskData.dueDatetime}
+              type="date"
+              value={newTaskData.dueDatetime.slice(0, 10)}
               onChange={(e) => setNewTaskData({ dueDatetime: e.target.value })}
               className="w-full border p-1.5 mt-1 rounded"
             />
@@ -349,7 +349,7 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
   const [advanceError, setAdvanceError] = useState("");
   const [canSubmitAudit, setCanSubmitAudit] = useState(false);
   const [submittingAudit, setSubmittingAudit] = useState(false);
-  const [auditSubmittedAt, setAuditSubmittedAt] = useState(() => getTaiwanDateTimeString());
+  const [auditSubmittedAt, setAuditSubmittedAt] = useState(() => getTaiwanDateString());
   const [projectMilestones, setProjectMilestones] = useState<MilestoneDTO[]>([]);
   const [loadingMilestones, setLoadingMilestones] = useState(false);
   const [selectedTargetId, setSelectedTargetId] = useState<string>("");
@@ -381,7 +381,7 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
   useEffect(() => {
     setAdvanceError("");
     setCanSubmitAudit(false);
-    setAuditSubmittedAt(getTaiwanDateTimeString());
+    setAuditSubmittedAt(getTaiwanDateString());
     setSelectedTargetId("");
     setSkipChecked(false);
     setProjectMilestones([]);
@@ -556,7 +556,7 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
         setAdvanceError(result.error || "項目推進失敗，請稍後重試");
         if (res.status === 409 && result.error?.includes("審核")) {
           setCanSubmitAudit(true);
-          setAuditSubmittedAt(getTaiwanDateTimeString());
+          setAuditSubmittedAt(getTaiwanDateString());
         }
         return;
       }
@@ -588,7 +588,7 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
         body: JSON.stringify({
           action: "submitAudit",
           milestoneId: projectToAdvance.activeMilestone.id,
-          auditSubmittedAt: auditSubmittedAt || getTaiwanDateTimeString(),
+          auditSubmittedAt: auditSubmittedAt || getTaiwanDateString(),
           notes: advanceNotes.trim() || undefined,
         }),
       });
@@ -745,9 +745,9 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
                 <span className="block text-[11px] text-red-600">此節點需經審核，請確認實際提交審核時間後直接提交：</span>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <input
-                    type="datetime-local"
+                    type="date"
                     required
-                    value={auditSubmittedAt}
+                    value={auditSubmittedAt.slice(0, 10)}
                     onChange={(e) => setAuditSubmittedAt(e.target.value)}
                     aria-label="實際提交審核時間"
                     className="rounded border border-red-300 bg-white px-2 py-1 text-xs text-slate-800"
