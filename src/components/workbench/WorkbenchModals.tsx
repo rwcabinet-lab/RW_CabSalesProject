@@ -13,6 +13,7 @@ import {
   MILESTONE_STAGE_LABELS,
   STANDARD_MILESTONE_STAGE_CODES,
   isJumpableStageCode,
+  isSkippableStageCode,
   isValidWrapUpNotes,
   parseInstallDaysInput,
   requiresWrapUpNotes,
@@ -462,8 +463,19 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
     isJumpMode && selectedTargetMilestone && fetchedCurrentIdx >= 0
       ? projectMilestones.findIndex((m) => m.id === selectedTargetMilestone.id) - fetchedCurrentIdx
       : 0;
+  const crossesNonSkippableInJump =
+    isJumpMode && selectedTargetMilestone && fetchedCurrentIdx >= 0
+      ? projectMilestones.some(
+          (m, idx) =>
+            idx >= fetchedCurrentIdx &&
+            idx < projectMilestones.findIndex((x) => x.id === selectedTargetMilestone.id) &&
+            m.status !== "COMPLETED" &&
+            !isSkippableStageCode(m.stageCode),
+        )
+      : false;
   const canShowSkipCheckbox =
-    canJumpOrSkip && isJumpableStageCode(currentStageCode);
+    canJumpOrSkip &&
+    (isJumpMode ? isJumpableStageCode(currentStageCode) : isSkippableStageCode(currentStageCode));
   const crossesWrapUpInJump =
     isJumpMode && selectedTargetMilestone && fetchedCurrentIdx >= 0
       ? projectMilestones.some(
@@ -485,7 +497,15 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
     setAdvanceError("");
     setCanSubmitAudit(false);
     const nextIsJump = Boolean(immediateNextMilestone && nextId !== immediateNextMilestone.id);
-    setSkipChecked(nextIsJump);
+    const nextTargetIdx = projectMilestones.findIndex((m) => m.id === nextId);
+    const nextCrossesNonSkippable =
+      nextIsJump &&
+      fetchedCurrentIdx >= 0 &&
+      nextTargetIdx > fetchedCurrentIdx &&
+      projectMilestones
+        .slice(fetchedCurrentIdx, nextTargetIdx)
+        .some((m) => m.status !== "COMPLETED" && !isSkippableStageCode(m.stageCode));
+    setSkipChecked(nextIsJump && !nextCrossesNonSkippable);
     if (isDrawingConfirm) {
       setAdvanceDate(nextIsJump ? getTaiwanDateString() : "");
     }
@@ -668,22 +688,27 @@ export function WorkbenchAdvanceMilestoneModal({ onInvalidate }: AdvanceMileston
           </div>
           {isJumpMode && (
             <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-medium text-amber-800">
-              將跨過中間 {crossedCount} 個項目（含未審核關卡或派工，進場日與立帳日不受影響）。
+              將跨過中間 {crossedCount} 個項目（含未審核關卡或派工，進場日不受影響；6-5 若重算將同步預排立帳日）。
             </p>
           )}
         </div>
 
         {canShowSkipCheckbox && (
-          <label className="mb-3 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer select-none hover:bg-slate-100/80">
+          <label className={`mb-3 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold select-none ${crossesNonSkippableInJump ? "border-amber-200 bg-amber-50/70 text-amber-900 cursor-not-allowed" : "border-slate-200 bg-slate-50 text-slate-700 cursor-pointer hover:bg-slate-100/80"}`}>
             <input
               type="checkbox"
-              checked={skipChecked}
+              checked={!crossesNonSkippableInJump && skipChecked}
+              disabled={crossesNonSkippableInJump}
               onChange={(e) => setSkipChecked(e.target.checked)}
-              className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 disabled:opacity-50"
             />
             <span>{isJumpMode ? "以上略過" : "此項略過"}</span>
             <span className="text-[11px] font-normal text-slate-500">
-              {isJumpMode ? "（實際完成日留空，並標記為已略過）" : "（不須執行此步驟，實際完成日留空）"}
+              {crossesNonSkippableInJump
+                ? "（跨過「6-4 內部驗收」不可略過，請填寫實際完成日）"
+                : isJumpMode
+                  ? "（實際完成日留空，並標記為已略過）"
+                  : "（不須執行此步驟，實際完成日留空）"}
             </span>
           </label>
         )}

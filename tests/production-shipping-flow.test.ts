@@ -324,7 +324,7 @@ describe("對圖強制設定預定出貨、生產自動轉入出貨與回退邊�
   it("回退邊界：生產中回退對圖、出貨進行中跨過生產直接回退對圖、出貨完成後保留先回退至出貨空間", async () => {
     // 1. 禁止單獨回退 5-1 生產
     const inShipList = buildMilestonesAtStage("5-2", {
-      "4-5": { actualDueDate: "2026-12-01" },
+      "4-5": { plannedDueDate: "2099-12-05", actualDueDate: "2026-12-01" },
       "5-1": { plannedDueDate: "2026-12-10", actualDueDate: "2026-12-10" },
       "5-2": { plannedDueDate: "2026-12-12" },
     });
@@ -346,7 +346,7 @@ describe("對圖強制設定預定出貨、生產自動轉入出貨與回退邊�
     //    - 允許先回退至 5-2 出貨（保留出貨完成後可回退的空間）
     const inInstallList = buildMilestonesAtStage("6-1", {
       "5-1": { plannedDueDate: "2026-12-10", actualDueDate: "2026-12-10" },
-      "5-2": { plannedDueDate: "2026-12-12", actualDueDate: "2026-12-12" },
+      "5-2": { plannedDueDate: "2099-12-12", actualDueDate: "2026-12-12" },
       "6-1": { plannedDueDate: "2026-12-20" },
     });
     mockTx.projectMilestone.findMany.mockResolvedValueOnce(toDbRows(inInstallList));

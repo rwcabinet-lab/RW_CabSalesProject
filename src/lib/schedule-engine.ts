@@ -8,8 +8,11 @@ import {
   withInstallDaysInAttachments,
   isClosureStageCode,
   isInstallStageCode,
+  isInstallChainStageCode,
   isPreInstallStageCode,
   isJumpableStageCode,
+  isSkippableStageCode,
+  computeAutoBillingDateFromAcceptance,
 } from "./constants";
 import { BadRequestError, ConflictError } from "./errors";
 
@@ -415,7 +418,7 @@ export const ScheduleEngine = {
     const updatedMetaById = new Map<string, { attachments?: string | null; installDays?: number | null }>();
     for (let i = installIndex; i < sorted.length; i++) {
       const m = sorted[i];
-      if (!isInstallStageCode(m.stageCode)) continue;
+      if (!isInstallChainStageCode(m.stageCode)) continue;
       if (m.stageCode === "6-1") {
         const storedDays = m.installDays ?? extractInstallDays(m.attachments);
         const effectiveInstallDays =
@@ -440,13 +443,29 @@ export const ScheduleEngine = {
         }
         continue;
       }
-      if (m.status === "COMPLETED") continue;
+      if (m.status === "COMPLETED") {
+        if (m.stageCode === "6-5" && m.plannedDueDate) {
+          cursor = m.plannedDueDate.slice(0, 10);
+        }
+        continue;
+      }
       if (!cursor) {
         updatedById.set(m.id, null);
       } else {
         const days = Number(defaultDays[m.stageCode]) || MILESTONE_DEFAULT_DAYS[m.stageCode] || 3;
         cursor = addDaysToDateStr(cursor, days);
         updatedById.set(m.id, cursor);
+      }
+    }
+
+    const m65 = sorted.find((m) => m.stageCode === "6-5");
+    const m72 = sorted.find((m) => m.stageCode === "7-2");
+    if (m65 && m72 && m72.status !== "COMPLETED") {
+      if (updatedById.has(m65.id)) {
+        const newM65Due = updatedById.get(m65.id) ?? null;
+        updatedById.set(m72.id, newM65Due ? computeAutoBillingDateFromAcceptance(newM65Due) : null);
+      } else if (normalizedDate === null && m65.status !== "COMPLETED") {
+        updatedById.set(m72.id, null);
       }
     }
 
@@ -665,8 +684,8 @@ export const ScheduleEngine = {
       throw new BadRequestError("「生產」項目無手動完成功能，將於到達預定出貨日自動轉入出貨");
     }
     const isSkip = Boolean(options?.skip);
-    if (isSkip && !isJumpableStageCode(targetMilestone.stageCode)) {
-      throw new BadRequestError("立帳/結案與額外階段不可略過");
+    if (isSkip && !isSkippableStageCode(targetMilestone.stageCode)) {
+      throw new BadRequestError("內部驗收、提交成果驗收、立帳/結案與額外階段不可略過");
     }
 
     const isDispatch = targetMilestone.stageCode === "4-3" || targetMilestone.stageCode === "5-3";
@@ -733,6 +752,17 @@ export const ScheduleEngine = {
       sorted = this.applyShippingDateToMilestones(sorted, shippingDate, defaultDays);
     }
 
+    // 2c. 若完成「6-5 提交成果驗收」，依實際完成日套用 5日/15日規則強制設定 7-2 立帳日期
+    if (targetMilestone.stageCode === "6-5" && !isSkip) {
+      const m72Idx = sorted.findIndex((m) => m.stageCode === "7-2");
+      if (m72Idx !== -1 && sorted[m72Idx].status !== "COMPLETED") {
+        const autoBillingDate = computeAutoBillingDateFromAcceptance(nowDate);
+        if (autoBillingDate) {
+          sorted[m72Idx] = { ...sorted[m72Idx], plannedDueDate: autoBillingDate };
+        }
+      }
+    }
+
     let newCurrentStage = STAGE_CODE_TO_PROJECT_STAGE[sorted[targetIndex].stageCode] || "CONTACT";
 
     // 3. 啟動下一進度
@@ -744,12 +774,13 @@ export const ScheduleEngine = {
       newCurrentStage = "DONE";
     }
 
-    // 4. 若為單項略過（對圖除外，對圖已由強制預定出貨日排定 5-1/5-2），將同分區後續未完成進度以今日為基準重新順延接上（不觸碰 6-1 與立帳階段）
+    // 4. 若為單項略過（對圖除外，對圖已由強制預定出貨日排定 5-1/5-2），將同分區後續未完成進度以今日為基準重新順延接上（延伸至 7-1 加減帳，不觸碰 6-1 與 7-2/7-3）
     if (isSkip && !isDrawingConfirm && nextIndex < sorted.length) {
       const skippedIsPreInstall = isPreInstallStageCode(targetMilestone.stageCode);
       const skippedIsInstallSub = isInstallStageCode(targetMilestone.stageCode) && targetMilestone.stageCode !== "6-1";
       const m61 = sorted.find((m) => m.stageCode === "6-1");
       let cursor = todayStr;
+      let updated65Due: string | null = null;
 
       for (let i = nextIndex; i < sorted.length; i++) {
         const m = sorted[i];
@@ -758,10 +789,23 @@ export const ScheduleEngine = {
           const days = Number(defaultDays[m.stageCode]) || MILESTONE_DEFAULT_DAYS[m.stageCode] || 3;
           cursor = addDaysToDateStr(cursor, days);
           sorted[i] = { ...m, plannedDueDate: cursor };
-        } else if (skippedIsInstallSub && isInstallStageCode(m.stageCode) && m.stageCode !== "6-1" && m61?.plannedDueDate) {
+        } else if (skippedIsInstallSub && isInstallChainStageCode(m.stageCode) && m.stageCode !== "6-1" && m61?.plannedDueDate) {
           const days = Number(defaultDays[m.stageCode]) || MILESTONE_DEFAULT_DAYS[m.stageCode] || 3;
           cursor = addDaysToDateStr(cursor, days);
           sorted[i] = { ...m, plannedDueDate: cursor };
+          if (m.stageCode === "6-5") {
+            updated65Due = cursor;
+          }
+        }
+      }
+
+      if (updated65Due) {
+        const m72Idx = sorted.findIndex((m) => m.stageCode === "7-2");
+        if (m72Idx !== -1 && sorted[m72Idx].status !== "COMPLETED") {
+          const autoBilling = computeAutoBillingDateFromAcceptance(updated65Due);
+          if (autoBilling) {
+            sorted[m72Idx] = { ...sorted[m72Idx], plannedDueDate: autoBilling };
+          }
         }
       }
     }
@@ -824,6 +868,12 @@ export const ScheduleEngine = {
     }
 
     const isSkip = options?.skip !== false;
+    const crossesNonSkippable = sorted
+      .slice(0, targetIndex)
+      .some((m) => m.status !== "COMPLETED" && !isSkippableStageCode(m.stageCode));
+    if (isSkip && crossesNonSkippable) {
+      throw new BadRequestError("跳轉跨過「6-4 內部驗收」時不可使用略過模式，請填寫實際完成日");
+    }
     const currentDate = options?.currentDate ?? new Date();
     const todayStr = getTaiwanDateString(currentDate);
     const nowDate = (options?.completedDate || todayStr).slice(0, 10);
@@ -853,10 +903,11 @@ export const ScheduleEngine = {
       actualDueDate: null,
     };
 
-    // 以今日為基準重算目標項目與後續同區未完成項目預定完成日
+    // 以今日為基準重算目標項目與後續同區未完成項目預定完成日（安裝區延伸至 7-1 加減帳，並同步預排 7-2）
     const targetIsPreInstall = isPreInstallStageCode(targetMilestone.stageCode);
     const m61 = sorted.find((m) => m.stageCode === "6-1");
     let cursor = todayStr;
+    let updated65DueInJump: string | null = null;
 
     for (let i = targetIndex; i < sorted.length; i++) {
       const m = sorted[i];
@@ -866,14 +917,27 @@ export const ScheduleEngine = {
         const days = Number(defaultDays[m.stageCode]) || MILESTONE_DEFAULT_DAYS[m.stageCode] || 3;
         cursor = addDaysToDateStr(cursor, days);
         sorted[i] = { ...m, plannedDueDate: cursor };
-      } else if (!targetIsPreInstall && isInstallStageCode(m.stageCode) && m.stageCode !== "6-1") {
-        // 目標在 6-2 ~ 6-5：若已有手動進場日則以今日往後推算；若無進場日則維持空白（需追蹤）
+      } else if (!targetIsPreInstall && isInstallChainStageCode(m.stageCode) && m.stageCode !== "6-1") {
+        // 目標在 6-2 ~ 6-5：若已有手動進場日則以今日往後推算 6-2~6-5 及 7-1；若無進場日則維持空白（需追蹤）
         if (m61?.plannedDueDate) {
           const days = Number(defaultDays[m.stageCode]) || MILESTONE_DEFAULT_DAYS[m.stageCode] || 3;
           cursor = addDaysToDateStr(cursor, days);
           sorted[i] = { ...m, plannedDueDate: cursor };
+          if (m.stageCode === "6-5") {
+            updated65DueInJump = cursor;
+          }
         } else {
           sorted[i] = { ...m, plannedDueDate: null };
+        }
+      }
+    }
+
+    if (updated65DueInJump) {
+      const m72Idx = sorted.findIndex((m) => m.stageCode === "7-2");
+      if (m72Idx !== -1 && sorted[m72Idx].status !== "COMPLETED") {
+        const autoBilling = computeAutoBillingDateFromAcceptance(updated65DueInJump);
+        if (autoBilling) {
+          sorted[m72Idx] = { ...sorted[m72Idx], plannedDueDate: autoBilling };
         }
       }
     }

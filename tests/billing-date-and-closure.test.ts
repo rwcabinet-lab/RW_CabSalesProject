@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import {
   DEFAULT_PROJECT_COLUMNS,
   MILESTONE_STAGE_LABELS,
+  computeAutoBillingDateFromAcceptance,
   isClosureStageCode,
   normalizeProjectColumns,
   resolveBillingInfoFromMilestones,
@@ -76,16 +77,25 @@ describe("立帳日期與第七階段【立帳/結案】全手動排程規範", 
         ]),
       ).toEqual({ billingDate: "2026-12-22", isBillingCompleted: true });
 
-      expect(
-        resolveBillingInfoFromMilestones([
-          {
-            stageCode: "7-2",
-            status: "IN_PROGRESS",
-            plannedDueDate: "2026-12-15",
-            actualDueDate: null,
-          },
-        ]),
-      ).toEqual({ billingDate: "2026-12-15", isBillingCompleted: false });
+      expect(resolveBillingInfoFromMilestones([
+        {
+          stageCode: "7-2",
+          status: "IN_PROGRESS",
+          plannedDueDate: "2026-12-15",
+          actualDueDate: null,
+        },
+      ])).toEqual({ billingDate: "2026-12-15", isBillingCompleted: false });
+    });
+
+    it("computeAutoBillingDateFromAcceptance 應依當月 5 日（含）前設為當月 15 日、5 日之後設為次月 15 日", () => {
+      expect(computeAutoBillingDateFromAcceptance("2026-12-01")).toBe("2026-12-15");
+      expect(computeAutoBillingDateFromAcceptance("2026-12-05")).toBe("2026-12-15");
+      expect(computeAutoBillingDateFromAcceptance("2026-12-06")).toBe("2027-01-15");
+      expect(computeAutoBillingDateFromAcceptance("2026-12-31")).toBe("2027-01-15");
+      expect(computeAutoBillingDateFromAcceptance("2026-11-05")).toBe("2026-11-15");
+      expect(computeAutoBillingDateFromAcceptance("2026-11-06")).toBe("2026-12-15");
+      expect(computeAutoBillingDateFromAcceptance("")).toBeNull();
+      expect(computeAutoBillingDateFromAcceptance(null)).toBeNull();
     });
   });
 

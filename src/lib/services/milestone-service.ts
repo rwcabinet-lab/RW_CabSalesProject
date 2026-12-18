@@ -13,9 +13,11 @@ import {
   MILESTONE_STAGE_LABELS,
   STAGE_CODE_TO_PHASE,
   STANDARD_MILESTONE_STAGE_CODES,
+  computeAutoBillingDateFromAcceptance,
   extractAuditSubmittedAt,
   extractInstallDays,
   isClosureStageCode,
+  isInstallChainStageCode,
   isInstallStageCode,
   isPreInstallStageCode,
   isPureSystemSkipNote,
@@ -960,7 +962,7 @@ export const MilestoneService = {
           diffDays = Math.round((Date.UTC(ny, nm - 1, nd) - Date.UTC(oy, om - 1, od)) / (1000 * 60 * 60 * 24));
         }
 
-        // 找出後續需平移或聯動推算的未完成里程碑（前段 1-1~5-2 與安裝段 6-1~6-5 互不越界，立帳階段不參與）
+        // 找出後續需平移或聯動推算的未完成里程碑（前段 1-1~5-2 與安裝段 6-1~6-5+7-1 互不越界，7-2 依 6-5 規則自動預排）
         const pendingShiftedUpdates: { id: string; newDateStr: string | null }[] = [];
         if (currentMilestone.stageCode === "6-1" && effectivePlannedDueDateInput !== undefined) {
           const shouldSyncInstallChildren =
@@ -975,7 +977,11 @@ export const MilestoneService = {
               effectiveInstallDaysFor61,
             );
             for (const m of derived) {
-              if (m.id === milestoneId || !isInstallStageCode(m.stageCode) || m.status === MilestoneStatus.COMPLETED) {
+              if (
+                m.id === milestoneId ||
+                !(isInstallChainStageCode(m.stageCode) || m.stageCode === "7-2") ||
+                m.status === MilestoneStatus.COMPLETED
+              ) {
                 continue;
               }
               const orig = currentFullMilestones.find((o) => o.id === m.id);
@@ -991,7 +997,7 @@ export const MilestoneService = {
           for (const m of currentFullMilestones) {
             const inSameZone = isPreInstallSource
               ? isPreInstallStageCode(m.stageCode)
-              : isInstallStageCode(m.stageCode) && m.stageCode !== "6-1";
+              : isInstallChainStageCode(m.stageCode) && m.stageCode !== "6-1";
             if (
               m.id !== milestoneId &&
               m.stageOrder > currentOrder &&
@@ -1014,6 +1020,31 @@ export const MilestoneService = {
               // 若提前平移，確保日期不早於今日
               const finalDateStr = diffDays < 0 && nextDateStr < todayStr ? todayStr : nextDateStr;
               pendingShiftedUpdates.push({ id: m.id, newDateStr: finalDateStr });
+            }
+          }
+        }
+
+        // 當直接編輯 6-5 或平移連動影響 6-5 預定完成日時，依 5日/15日規則同步預排（或清空）7-2 立帳日
+        if (currentMilestone.stageCode !== "6-1") {
+          const m65 = currentFullMilestones.find((m) => m.stageCode === "6-5");
+          const m72 = currentFullMilestones.find((m) => m.stageCode === "7-2");
+          if (m65 && m72 && m72.status !== MilestoneStatus.COMPLETED) {
+            const shifted65 = pendingShiftedUpdates.find((u) => u.id === m65.id);
+            const isDirect65DateChange =
+              currentMilestone.stageCode === "6-5" &&
+              effectivePlannedDueDateInput !== undefined &&
+              newDueStr !== oldDueStr;
+            const target65Str = isDirect65DateChange
+              ? newDueStr
+              : shifted65
+                ? shifted65.newDateStr
+                : undefined;
+            if (target65Str !== undefined) {
+              const target72Str = target65Str ? computeAutoBillingDateFromAcceptance(target65Str) : null;
+              const orig72Str = m72.plannedDueDate ? String(m72.plannedDueDate).slice(0, 10) : null;
+              if (target72Str !== orig72Str && !pendingShiftedUpdates.some((u) => u.id === m72.id)) {
+                pendingShiftedUpdates.push({ id: m72.id, newDateStr: target72Str });
+              }
             }
           }
         }
@@ -1613,7 +1644,7 @@ export const MilestoneService = {
           }
         }
 
-        const nextMilestones = milestones.map((milestone, idx) => {
+        let nextMilestones = milestones.map((milestone, idx) => {
           if (milestone.id === milestoneId) {
             return {
               ...milestone,
@@ -1628,7 +1659,7 @@ export const MilestoneService = {
           }
           const inSameZone = isPreInstallSource
             ? isPreInstallStageCode(milestone.stageCode)
-            : isInstallSource && isInstallStageCode(milestone.stageCode) && milestone.stageCode !== "6-1";
+            : isInstallSource && isInstallChainStageCode(milestone.stageCode) && milestone.stageCode !== "6-1";
           if (
             daysSaved !== 0 &&
             idx > targetIndex &&
@@ -1649,6 +1680,30 @@ export const MilestoneService = {
           }
           return milestone;
         });
+
+        // 同步 7-2 立帳日：完成 6-5 依實際完成日強制設為 15 日；取消完成 6-5 則清空；6-5 預定日提前/還原亦連動預排 7-2
+        let billingAutoUpdate: { id: string; plannedDueDate: string | null } | null = null;
+        const m72Idx = nextMilestones.findIndex((m) => m.stageCode === "7-2");
+        if (m72Idx !== -1 && nextMilestones[m72Idx].status !== MilestoneStatus.COMPLETED) {
+          const orig72Str = nextMilestones[m72Idx].plannedDueDate ? nextMilestones[m72Idx].plannedDueDate!.slice(0, 10) : null;
+          let target72Str: string | null | undefined;
+          if (target.stageCode === "6-5" && targetChanged) {
+            target72Str = isCompleted ? computeAutoBillingDateFromAcceptance(completedDate) : null;
+          } else if (daysSaved !== 0) {
+            const m65Idx = nextMilestones.findIndex((m) => m.stageCode === "6-5");
+            if (m65Idx !== -1 && nextMilestones[m65Idx].plannedDueDate !== milestones[m65Idx].plannedDueDate) {
+              target72Str = nextMilestones[m65Idx].plannedDueDate
+                ? computeAutoBillingDateFromAcceptance(nextMilestones[m65Idx].plannedDueDate)
+                : null;
+            }
+          }
+          if (target72Str !== undefined && target72Str !== orig72Str) {
+            nextMilestones = nextMilestones.map((m, i) =>
+              i === m72Idx ? { ...m, plannedDueDate: target72Str ?? null } : m,
+            );
+            billingAutoUpdate = { id: nextMilestones[m72Idx].id, plannedDueDate: target72Str ?? null };
+          }
+        }
 
         const firstIncomplete = nextMilestones.find((milestone) => milestone.status !== MilestoneStatus.COMPLETED);
         const currentStage = firstIncomplete
@@ -1682,6 +1737,21 @@ export const MilestoneService = {
               },
             }),
           );
+          if (billingAutoUpdate) {
+            const nextBillingDateObj = billingAutoUpdate.plannedDueDate
+              ? new Date(`${billingAutoUpdate.plannedDueDate}T00:00:00.000Z`)
+              : null;
+            completionOps.push(
+              tx.projectMilestone.update({
+                where: { id: billingAutoUpdate.id, projectId },
+                data: { plannedDueDate: nextBillingDateObj },
+              }),
+              tx.salesTask.updateMany({
+                where: { milestoneId: billingAutoUpdate.id, isCompleted: false },
+                data: { dueDatetime: nextBillingDateObj || new Date() },
+              }),
+            );
+          }
           if (daysSaved !== 0) {
             const openTaskMilestoneIds = await getOpenTaskMilestoneIdsInTx(tx, projectId);
             for (let i = targetIndex + 1; i < nextMilestones.length; i++) {
@@ -1774,6 +1844,7 @@ export const MilestoneService = {
         const targetIsPreInstall = isPreInstallStageCode(target.stageCode);
         const targetIsInstall = isInstallStageCode(target.stageCode);
         const isRollbackToDrawingConfirm = target.stageCode === "4-5";
+        const isRollbackToAcceptance = target.stageCode === "6-5";
         const canShiftSchedule =
           !["X-1", "X-2"].includes(target.stageCode) &&
           !isClosureStageCode(target.stageCode) &&
@@ -1806,7 +1877,7 @@ export const MilestoneService = {
 
         // 回退徹底清理：將目標之後所有未完成的常規里程碑（以及自出貨回退至對圖時跨過之 5-1 生產）一律重置為 PENDING
         const resetFullUpdateItems: Array<{ id: string; plannedDueDate: string | null; clearNotes: boolean }> = [];
-        const updatedList = milestones.map((m, idx) => {
+        let updatedList = milestones.map((m, idx) => {
           const updated = { ...m };
           if (idx === targetIndex) {
             updated.status = MilestoneStatus.IN_PROGRESS;
@@ -1841,7 +1912,14 @@ export const MilestoneService = {
             !["X-1", "X-2"].includes(m.stageCode)
           ) {
             updated.status = MilestoneStatus.PENDING;
-            if (reestimatedProdDates.has(m.id)) {
+            if (isRollbackToAcceptance && m.stageCode === "7-2" && m.plannedDueDate !== null) {
+              updated.plannedDueDate = null;
+              resetFullUpdateItems.push({
+                id: m.id,
+                plannedDueDate: null,
+                clearNotes: false,
+              });
+            } else if (reestimatedProdDates.has(m.id)) {
               updated.plannedDueDate = reestimatedProdDates.get(m.id)!;
               resetFullUpdateItems.push({
                 id: m.id,
@@ -1852,7 +1930,7 @@ export const MilestoneService = {
           }
           const inSameZone = targetIsPreInstall
             ? isPreInstallStageCode(m.stageCode)
-            : targetIsInstall && isInstallStageCode(m.stageCode) && m.stageCode !== "6-1";
+            : targetIsInstall && isInstallChainStageCode(m.stageCode) && m.stageCode !== "6-1";
           if (
             daysToRestore > 0 &&
             idx > targetIndex &&
@@ -1867,6 +1945,32 @@ export const MilestoneService = {
           }
           return updated;
         });
+
+        // 若因回退 6-1~6-4 還原天數連帶調整了 6-5 預定完成日，同步更新 7-2 預排立帳日
+        let rollbackBillingSyncItem: { id: string; plannedDueDate: string | null } | null = null;
+        if (!isRollbackToAcceptance && daysToRestore > 0 && targetIsInstall) {
+          const orig65 = milestones.find((m, idx) => idx > targetIndex && m.stageCode === "6-5");
+          const next65 = updatedList.find((m, idx) => idx > targetIndex && m.stageCode === "6-5");
+          const next72Idx = updatedList.findIndex((m) => m.stageCode === "7-2");
+          if (
+            orig65 &&
+            next65 &&
+            next65.plannedDueDate !== orig65.plannedDueDate &&
+            next72Idx !== -1 &&
+            updatedList[next72Idx].status !== MilestoneStatus.COMPLETED
+          ) {
+            const next72Date = next65.plannedDueDate
+              ? computeAutoBillingDateFromAcceptance(next65.plannedDueDate)
+              : null;
+            if (next72Date !== updatedList[next72Idx].plannedDueDate) {
+              updatedList = updatedList.map((m, i) =>
+                i === next72Idx ? { ...m, plannedDueDate: next72Date } : m,
+              );
+              rollbackBillingSyncItem = { id: updatedList[next72Idx].id, plannedDueDate: next72Date };
+            }
+          }
+        }
+
         const { milestones: evaluatedMilestones, isDelayed } = ScheduleEngine.evaluateMilestones(updatedList);
         const evaluatedTarget = evaluatedMilestones[targetIndex];
 
@@ -1882,7 +1986,7 @@ export const MilestoneService = {
             m.status !== MilestoneStatus.COMPLETED && !["X-1", "X-2"].includes(m.stageCode);
           const inSameZone = targetIsPreInstall
             ? isPreInstallStageCode(m.stageCode)
-            : targetIsInstall && isInstallStageCode(m.stageCode) && m.stageCode !== "6-1";
+            : targetIsInstall && isInstallChainStageCode(m.stageCode) && m.stageCode !== "6-1";
 
           if (!resetFullIds.has(m.id) && m.status !== orig.status && m.status === MilestoneStatus.PENDING) {
             resetPendingMilestoneIds.push(m.id);
@@ -1987,6 +2091,18 @@ export const MilestoneService = {
               }),
             );
           }
+        }
+        if (rollbackBillingSyncItem) {
+          rollbackOps.push(
+            tx.projectMilestone.update({
+              where: { id: rollbackBillingSyncItem.id },
+              data: {
+                plannedDueDate: rollbackBillingSyncItem.plannedDueDate
+                  ? new Date(`${rollbackBillingSyncItem.plannedDueDate}T00:00:00.000Z`)
+                  : null,
+              },
+            }),
+          );
         }
         await Promise.all(rollbackOps);
 

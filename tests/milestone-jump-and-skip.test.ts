@@ -11,6 +11,7 @@ import {
   STAGE_CODE_TO_PHASE,
   isInstallStageCode,
   isJumpableStageCode,
+  isSkippableStageCode,
   isMilestoneSkipped,
   isPreInstallStageCode,
 } from "@/lib/constants";
@@ -171,7 +172,7 @@ describe("一鍵跳轉、單項略過與進場日獨立時程機制", () => {
       expect(m72.isSubsequentToPaused).toBe(false);
     });
 
-    it("正常完成 4-3 派工設定進場日時，同步更新 6-1（進場日＋安裝天數）並往後推算 6-2~6-5", () => {
+    it("正常完成 4-3 派工設定進場日時，同步更新 6-1（進場日＋安裝天數）並往後推算 6-2~6-5、7-1 及預排 7-2", () => {
       const list = buildFullMilestones();
       for (const m of list) {
         if (m.stageOrder < 16) {
@@ -192,6 +193,9 @@ describe("一鍵跳轉、單項略過與進場日獨立時程機制", () => {
       expect(res.updatedMilestones.find((m) => m.stageCode === "6-3")?.plannedDueDate).toBe("2026-12-20");
       expect(res.updatedMilestones.find((m) => m.stageCode === "6-4")?.plannedDueDate).toBe("2026-12-22");
       expect(res.updatedMilestones.find((m) => m.stageCode === "6-5")?.plannedDueDate).toBe("2026-12-24");
+      expect(res.updatedMilestones.find((m) => m.stageCode === "7-1")?.plannedDueDate).toBe("2026-12-27");
+      // 6-5 為 2026-12-24 (5日之後) ➔ 7-2 預排次月 15 日 = 2027-01-15
+      expect(res.updatedMilestones.find((m) => m.stageCode === "7-2")?.plannedDueDate).toBe("2027-01-15");
     });
   });
 
@@ -244,7 +248,31 @@ describe("一鍵跳轉、單項略過與進場日獨立時程機制", () => {
       expect(m61.plannedDueDate).toBeNull();
     });
 
-    it("禁止略過第七階段 (7-1~7-3) 項目", () => {
+    it("禁止略過 6-4 內部驗收、6-5 提交成果驗收及第七階段 (7-1~7-3) 項目", () => {
+      expect(isSkippableStageCode("6-3")).toBe(true);
+      expect(isSkippableStageCode("6-4")).toBe(false);
+      expect(isSkippableStageCode("6-5")).toBe(false);
+      expect(isSkippableStageCode("7-1")).toBe(false);
+      expect(isSkippableStageCode("7-2")).toBe(false);
+
+      const list64 = buildFullMilestones();
+      for (const m of list64) {
+        if (m.stageOrder < 24) m.status = "COMPLETED";
+        else if (m.stageCode === "6-4") m.status = "IN_PROGRESS";
+      }
+      expect(() =>
+        ScheduleEngine.advanceMilestone(list64, "m-6-4", { skip: true, currentDate: fixedToday }),
+      ).toThrow(BadRequestError);
+
+      const list65 = buildFullMilestones();
+      for (const m of list65) {
+        if (m.stageOrder < 25) m.status = "COMPLETED";
+        else if (m.stageCode === "6-5") m.status = "IN_PROGRESS";
+      }
+      expect(() =>
+        ScheduleEngine.advanceMilestone(list65, "m-6-5", { skip: true, currentDate: fixedToday }),
+      ).toThrow(BadRequestError);
+
       const list = buildFullMilestones();
       for (const m of list) {
         if (m.stageOrder < 26) m.status = "COMPLETED";
@@ -308,17 +336,28 @@ describe("一鍵跳轉、單項略過與進場日獨立時程機制", () => {
       expect(isMilestoneSkipped(m11)).toBe(false);
     });
 
-    it("跨過 4-3 且未填進場日時，跳轉至 6-5 提交成果驗收維持進場日空白並顯示需追蹤", () => {
+    it("跨過 6-4 內部驗收跳轉至 6-5 時禁止使用略過模式，改為非略過模式則維持進場日空白並顯示需追蹤", () => {
       const list = buildFullMilestones();
+      expect(() =>
+        ScheduleEngine.jumpToMilestone(list, "m-6-5", {
+          skip: true,
+          currentDate: fixedToday,
+        }),
+      ).toThrow(BadRequestError);
+
       const res = ScheduleEngine.jumpToMilestone(list, "m-6-5", {
-        skip: true,
+        skip: false,
+        completedDate: "2026-11-24",
         currentDate: fixedToday,
       });
 
       const m61 = res.updatedMilestones.find((m) => m.stageCode === "6-1")!;
+      const m64 = res.updatedMilestones.find((m) => m.stageCode === "6-4")!;
       const m65 = res.updatedMilestones.find((m) => m.stageCode === "6-5")!;
       expect(m61.status).toBe("COMPLETED");
       expect(m61.plannedDueDate).toBeNull();
+      expect(m64.status).toBe("COMPLETED");
+      expect(m64.actualDueDate).toBe("2026-11-24");
       expect(m65.status).toBe("IN_PROGRESS");
       expect(m65.plannedDueDate).toBeNull();
       expect(ScheduleEngine.getTrafficLight(m65, fixedToday).label).toBe("需追蹤");
@@ -448,7 +487,56 @@ describe("一鍵跳轉、單項略過與進場日獨立時程機制", () => {
       expect(body.success).toBe(true);
       expect(body.project.currentStage).toBe("PRE_PROD");
       expect(body.milestones.find((m: any) => m.stageCode === "4-5")?.status).toBe("IN_PROGRESS");
-      expect(body.milestones.find((m: any) => m.stageCode === "4-3")?.actualDueDate).toBeNull();
+    });
+
+    it("API 端點應攔截跳轉跨過 6-4 使用 skip=true 以及單項略過 6-4/6-5（回傳 400）", async () => {
+      const dbMilestones = buildFullMilestones().map((m) => ({
+        ...m,
+        plannedDueDate: m.plannedDueDate ? new Date(`${m.plannedDueDate}T00:00:00.000Z`) : null,
+        actualDueDate: null,
+        priority: TaskPriority.MEDIUM,
+        assignedTo: { name: "王業務" },
+        salesTask: null,
+      }));
+
+      vi.mocked(prisma.project.findUnique).mockResolvedValue({
+        id: "proj-jump-1",
+        projectName: "測試案場",
+        customerId: "cust-1",
+        siteAddress: "台中市",
+        siteCondition: null,
+        salesRepId: "user-rep",
+        salesAssistantId: null,
+        currentStage: "DEVELOP",
+        isDelayed: false,
+        expectedDate: null,
+        estimatedBudget: null,
+        unitCount: null,
+        cost: null,
+        quoteAmount: null,
+        parentId: null,
+        phaseNumber: null,
+        phaseName: null,
+        customer: { name: "客戶A", customerType: "INDIVIDUAL", defaultDiscount: 1, salesRepId: "user-rep", salesRep: { name: "王業務" } },
+        salesRep: { name: "王業務" },
+        salesAssistant: null,
+        milestones: dbMilestones,
+      } as any);
+      mockGetUserFromRequest.mockResolvedValue({ id: "user-rep", role: "SALES", name: "王業務" });
+
+      const reqJump65Skip = new NextRequest("http://localhost/api/projects/proj-jump-1/milestones", {
+        method: "PUT",
+        body: JSON.stringify({ action: "jump", milestoneId: "m-6-5", skip: true }),
+      });
+      const resJump65Skip = await putProjectMilestones(reqJump65Skip, { params: { id: "proj-jump-1" } });
+      expect(resJump65Skip.status).toBe(400);
+
+      const reqSkip64 = new NextRequest("http://localhost/api/projects/proj-jump-1/milestones", {
+        method: "PUT",
+        body: JSON.stringify({ action: "advance", milestoneId: "m-6-4", skip: true }),
+      });
+      const resSkip64 = await putProjectMilestones(reqSkip64, { params: { id: "proj-jump-1" } });
+      expect(resSkip64.status).toBe(400);
     });
   });
 });

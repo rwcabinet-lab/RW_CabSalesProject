@@ -16,6 +16,7 @@ import {
   MILESTONE_STAGE_LABELS,
   STAGE_CODE_TO_PHASE,
   STANDARD_MILESTONE_STAGE_CODES,
+  computeAutoBillingDateFromAcceptance,
   extractAuditSubmittedAt,
   extractInstallDays,
   isClosureStageCode,
@@ -88,6 +89,7 @@ async function buildStandardMilestonesAndInitialStage(params: {
   let installCursorDate: Date | null = params.expectedDate
     ? new Date(`${params.expectedDate.slice(0, 10)}T00:00:00.000Z`)
     : null;
+  let planned65Str: string | null = null;
 
   const milestoneRows = allCodes.map((code, index) => {
     const isSkipped = index < validTargetIndex;
@@ -105,18 +107,37 @@ async function buildStandardMilestonesAndInitialStage(params: {
 
     if (isSkipped) {
       status = MilestoneStatus.COMPLETED;
-      plannedDueDate = isInstallStageCode(code)
-        ? (code === "6-1" && params.expectedDate
-            ? new Date(`${addDaysToDateStr(params.expectedDate.slice(0, 10), effectiveInstallDays)}T00:00:00.000Z`)
-            : null)
-        : new Date(today);
+      if (isInstallStageCode(code)) {
+        if (code === "6-1" && params.expectedDate) {
+          installCursorDate = new Date(`${addDaysToDateStr(params.expectedDate.slice(0, 10), effectiveInstallDays)}T00:00:00.000Z`);
+          plannedDueDate = new Date(installCursorDate);
+        } else {
+          plannedDueDate = null;
+        }
+      } else {
+        plannedDueDate = new Date(today);
+      }
       notes = `【系統自動略過：依客戶類型（${customerTypeLabel}）跳轉】`;
+    } else if (code === "7-1") {
+      // 7-1 加減帳納入安裝段推算：有進場日時接續 6-5 往後推算，未填進場日時維持空白
+      status = isActive ? MilestoneStatus.IN_PROGRESS : MilestoneStatus.PENDING;
+      if (!installCursorDate) {
+        plannedDueDate = null;
+      } else {
+        const days = Number(defaultDays[code]) || MILESTONE_DEFAULT_DAYS[code] || 3;
+        installCursorDate = new Date(installCursorDate);
+        installCursorDate.setUTCDate(installCursorDate.getUTCDate() + days);
+        plannedDueDate = new Date(installCursorDate);
+      }
     } else if (isClosureStageCode(code)) {
-      // 第七階段【立帳/結案】採全手動設定日期與推進，不納入自動天數推算（僅 7-2 立帳承接表單選填之立帳日期）
+      // 7-2 立帳 / 7-3 結案採手動排程（7-2 可由表單手填，或於已填進場日時依 6-5 預定日自動預排）
       status = isActive ? MilestoneStatus.IN_PROGRESS : MilestoneStatus.PENDING;
       if (code === "7-2" && params.billingDate) {
         const dateStr = params.billingDate.slice(0, 10);
         plannedDueDate = new Date(`${dateStr}T00:00:00.000Z`);
+      } else if (code === "7-2" && planned65Str) {
+        const autoBilling = computeAutoBillingDateFromAcceptance(planned65Str);
+        plannedDueDate = autoBilling ? new Date(`${autoBilling}T00:00:00.000Z`) : null;
       } else {
         plannedDueDate = null;
       }
@@ -134,6 +155,9 @@ async function buildStandardMilestonesAndInitialStage(params: {
         installCursorDate = new Date(installCursorDate);
         installCursorDate.setUTCDate(installCursorDate.getUTCDate() + days);
         plannedDueDate = new Date(installCursorDate);
+      }
+      if (code === "6-5" && plannedDueDate) {
+        planned65Str = plannedDueDate.toISOString().slice(0, 10);
       }
     } else if (isActive) {
       status = MilestoneStatus.IN_PROGRESS;
@@ -206,13 +230,14 @@ async function syncInstallMilestonesByExpectedDate(
   expectedDate: string | null | undefined,
   defaultDays: Record<string, number>,
   installDaysOverride?: number,
-) {
+  options?: { skipBillingAutoSync?: boolean },
+): Promise<{ didUpdate72: boolean; next72Date: string | null }> {
   const installRows = await tx.projectMilestone.findMany({
-    where: { projectId, stageCode: { in: Array.from(INSTALL_STAGE_CODES) } },
+    where: { projectId, stageCode: { in: [...Array.from(INSTALL_STAGE_CODES), "7-1", "7-2"] } },
     select: { id: true, stageCode: true, status: true, stageOrder: true, plannedDueDate: true, attachments: true },
     orderBy: { stageOrder: "asc" },
   });
-  if (installRows.length === 0) return;
+  if (installRows.length === 0) return { didUpdate72: false, next72Date: null };
 
   const installIds = installRows.map((r) => r.id);
   const openTaskRows =
@@ -229,9 +254,18 @@ async function syncInstallMilestonesByExpectedDate(
   const baseDateStr = expectedDate ? expectedDate.slice(0, 10) : null;
   let cursor = baseDateStr;
   let m61Completed = false;
+  let m65Completed = false;
+  let m65NextDueStr: string | null = null;
+  let m65Updated = false;
+  let m72Row: (typeof installRows)[number] | undefined;
   const ops: Promise<unknown>[] = [];
 
   for (const row of installRows) {
+    if (row.stageCode === "7-2") {
+      m72Row = row;
+      continue;
+    }
+
     if (row.stageCode === "6-1") {
       const existingDays = extractInstallDays(row.attachments);
       const effectiveInstallDays =
@@ -279,10 +313,24 @@ async function syncInstallMilestonesByExpectedDate(
       continue;
     }
 
-    if (m61Completed || row.status === MilestoneStatus.COMPLETED) continue;
+    if (row.status === MilestoneStatus.COMPLETED) {
+      if (row.stageCode === "6-5") {
+        m65Completed = true;
+        if (row.plannedDueDate) {
+          cursor = row.plannedDueDate.toISOString().slice(0, 10);
+        }
+      }
+      continue;
+    }
+
+    if (m61Completed) continue;
 
     const currentDueStr = row.plannedDueDate ? row.plannedDueDate.toISOString().slice(0, 10) : null;
     if (!cursor) {
+      if (row.stageCode === "6-5" && currentDueStr !== null) {
+        m65NextDueStr = null;
+        m65Updated = true;
+      }
       if (currentDueStr === null) continue;
       ops.push(
         tx.projectMilestone.update({
@@ -293,6 +341,10 @@ async function syncInstallMilestonesByExpectedDate(
     } else {
       const days = Number(defaultDays[row.stageCode]) || MILESTONE_DEFAULT_DAYS[row.stageCode as MilestoneStageCode] || 3;
       cursor = addDaysToDateStr(cursor, days);
+      if (row.stageCode === "6-5") {
+        m65NextDueStr = cursor;
+        m65Updated = currentDueStr !== cursor;
+      }
       if (currentDueStr === cursor) continue;
       const nextDate = new Date(`${cursor}T00:00:00.000Z`);
       ops.push(
@@ -312,9 +364,42 @@ async function syncInstallMilestonesByExpectedDate(
     }
   }
 
+  // 當 6-5 預定完成日變動或清空進場日時，同步依 5日/15日規則預排或清空未完成之 7-2 立帳日
+  let didUpdate72 = false;
+  let next72DateStr: string | null = null;
+  if (!options?.skipBillingAutoSync && m72Row && m72Row.status !== MilestoneStatus.COMPLETED) {
+    const current72Str = m72Row.plannedDueDate ? m72Row.plannedDueDate.toISOString().slice(0, 10) : null;
+    let target72Str: string | null | undefined;
+    if (baseDateStr === null && !m65Completed) {
+      target72Str = null;
+    } else if (m65Updated) {
+      target72Str = m65NextDueStr ? computeAutoBillingDateFromAcceptance(m65NextDueStr) : null;
+    }
+    if (target72Str !== undefined && target72Str !== current72Str) {
+      didUpdate72 = true;
+      next72DateStr = target72Str;
+      const next72Date = target72Str ? new Date(`${target72Str}T00:00:00.000Z`) : null;
+      ops.push(
+        tx.projectMilestone.update({
+          where: { id: m72Row.id },
+          data: { plannedDueDate: next72Date },
+        }),
+      );
+      if (!openTaskMilestoneIds || openTaskMilestoneIds.has(m72Row.id)) {
+        ops.push(
+          tx.salesTask.updateMany({
+            where: { milestoneId: m72Row.id, isCompleted: false },
+            data: { dueDatetime: next72Date || new Date() },
+          }),
+        );
+      }
+    }
+  }
+
   if (ops.length > 0) {
     await Promise.all(ops);
   }
+  return { didUpdate72, next72Date: next72DateStr };
 }
 
 async function createProjectWithMilestonesInTx(
@@ -770,11 +855,15 @@ export const ProjectService = {
           data: { projectId: phase1.id },
         });
 
-        // 若有指定預定進場日或安裝天數，於同一交易內連動同步 phase1 的 6-1 ~ 6-5 里程碑
+        // 若有指定預定進場日或安裝天數，於同一交易內連動同步 phase1 的 6-1 ~ 6-5、7-1 及 7-2 預排
         const phase1Expected = data.expectedDate !== undefined ? data.expectedDate : dateValue(parent.expectedDate);
-        if (data.expectedDate || data.installDays !== undefined) {
-          await syncInstallMilestonesByExpectedDate(tx, phase1.id, phase1Expected, defaultDays, data.installDays);
-        }
+        const phase1BillingManuallySet = data.billingDate !== undefined && data.billingDate !== "";
+        const syncPhase1Res =
+          data.expectedDate !== undefined || data.installDays !== undefined
+            ? await syncInstallMilestonesByExpectedDate(tx, phase1.id, phase1Expected, defaultDays, data.installDays, {
+                skipBillingAutoSync: phase1BillingManuallySet,
+              })
+            : { didUpdate72: false, next72Date: null };
 
         // 若有指定立帳日期且 7-2 尚未完成，於同一交易內連動同步 phase1 的 7-2 里程碑與待辦
         let billingInfo = resolveBillingInfoFromMilestones(parent.milestones);
@@ -801,6 +890,8 @@ export const ProjectService = {
           } else if (m72) {
             billingInfo = resolveBillingInfoFromMilestones([{ stageCode: "7-2", ...m72 }]);
           }
+        } else if (syncPhase1Res.didUpdate72) {
+          billingInfo = { billingDate: syncPhase1Res.next72Date, isBillingCompleted: false };
         }
 
         // 母案轉型為彙總容器，清空履約執行欄位（由各分期動態加總彙整）
@@ -1081,13 +1172,28 @@ export const ProjectService = {
         syncedBillingDate = billingInfo.billingDate ?? undefined;
         syncedBillingCompleted = billingInfo.isBillingCompleted;
       } else {
-        // 雙向同步：若更新案件主檔之 expectedDate 或 installDays，同步更新未完成之 6-1 進場安裝預定完工日並推算 6-2 ~ 6-5
-        if ((expectedDateChanged || installDaysChanged) && defaultDaysForInstall) {
-          await syncInstallMilestonesByExpectedDate(tx, id, newExpectedStr, defaultDaysForInstall, data.installDays);
-        }
+        const oldBillingPlanned = preloaded72?.plannedDueDate ? dateOnlyValue(preloaded72.plannedDueDate) : null;
+        const oldBillingActual = preloaded72?.actualDueDate ? dateOnlyValue(preloaded72.actualDueDate) : null;
+        const normalizedBillingInput =
+          data.billingDate !== undefined
+            ? (data.billingDate ? data.billingDate.slice(0, 10) : null)
+            : undefined;
+        const billingDateManuallyChanged = Boolean(
+          normalizedBillingInput !== undefined &&
+          normalizedBillingInput !== oldBillingPlanned &&
+          !(preloaded72?.status === MilestoneStatus.COMPLETED && normalizedBillingInput === oldBillingActual),
+        );
+
+        // 雙向同步：若更新案件主檔之 expectedDate 或 installDays，同步更新未完成之 6-1 ~ 6-5、7-1 及 7-2 預排（若同時手改立帳日則保留手改值）
+        const syncInstallRes =
+          (expectedDateChanged || installDaysChanged) && defaultDaysForInstall
+            ? await syncInstallMilestonesByExpectedDate(tx, id, newExpectedStr, defaultDaysForInstall, data.installDays, {
+                skipBillingAutoSync: billingDateManuallyChanged,
+              })
+            : { didUpdate72: false, next72Date: null };
 
         // 雙向同步：同步 7-2 立帳里程碑（未完成時可更新預定立帳日；已完成則鎖定依實際完成日為準）
-        const m72 =
+        const baseM72 =
           preloaded72 ??
           (preloadedMilestones.length === 0
             ? await tx.projectMilestone.findFirst({
@@ -1095,19 +1201,25 @@ export const ProjectService = {
                 select: { id: true, status: true, plannedDueDate: true, actualDueDate: true },
               })
             : undefined);
+        const m72 =
+          baseM72 && syncInstallRes.didUpdate72
+            ? {
+                ...baseM72,
+                plannedDueDate: syncInstallRes.next72Date ? new Date(`${syncInstallRes.next72Date}T00:00:00.000Z`) : null,
+              }
+            : baseM72;
         if (m72) {
           syncedBillingCompleted = m72.status === MilestoneStatus.COMPLETED;
           if (data.billingDate !== undefined) {
-            const normalizedInput = data.billingDate ? data.billingDate.slice(0, 10) : null;
             const currentActual = m72.actualDueDate ? dateOnlyValue(m72.actualDueDate) : null;
             const currentPlanned = m72.plannedDueDate ? dateOnlyValue(m72.plannedDueDate) : null;
             if (m72.status === MilestoneStatus.COMPLETED) {
-              if (normalizedInput !== currentActual) {
+              if (normalizedBillingInput !== currentActual) {
                 throw new ConflictError("7-2 立帳已完成，立帳日期已鎖定為實際完成日，請至項目 7-2 修改");
               }
               syncedBillingDate = currentActual || undefined;
-            } else if (normalizedInput !== currentPlanned) {
-              const newBillingDate = normalizedInput ? new Date(`${normalizedInput}T00:00:00.000Z`) : null;
+            } else if (billingDateManuallyChanged && normalizedBillingInput !== currentPlanned) {
+              const newBillingDate = normalizedBillingInput ? new Date(`${normalizedBillingInput}T00:00:00.000Z`) : null;
               await tx.projectMilestone.update({
                 where: { id: m72.id },
                 data: { plannedDueDate: newBillingDate },
@@ -1116,7 +1228,7 @@ export const ProjectService = {
                 where: { milestoneId: m72.id, isCompleted: false },
                 data: { dueDatetime: newBillingDate || new Date() },
               });
-              syncedBillingDate = normalizedInput || undefined;
+              syncedBillingDate = normalizedBillingInput || undefined;
             } else {
               syncedBillingDate = currentPlanned || undefined;
             }

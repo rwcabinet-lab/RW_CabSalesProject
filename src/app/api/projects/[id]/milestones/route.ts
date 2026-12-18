@@ -13,6 +13,7 @@ import {
   AUDIT_STAGE_CODES,
   STANDARD_MILESTONE_STAGE_CODES,
   isJumpableStageCode,
+  isSkippableStageCode,
   isValidWrapUpNotes,
   requiresWrapUpNotes,
   WRAP_UP_NOTES_ERROR,
@@ -489,11 +490,20 @@ export async function PUT(
         return NextResponse.json({ error: "備註格式無效" }, { status: 400 });
       }
       const isSkip = skip !== false;
+      const targetIdx = initialMilestones.findIndex((m) => m.id === targetMilestone.id);
+      const crossesNonSkippable = initialMilestones.some(
+        (m, idx) => idx < targetIdx && m.status !== "COMPLETED" && !isSkippableStageCode(m.stageCode),
+      );
+      if (isSkip && crossesNonSkippable) {
+        return NextResponse.json(
+          { error: "跳轉跨過「6-4 內部驗收」時不可使用略過模式，請填寫實際完成日" },
+          { status: 400 },
+        );
+      }
       if (!isSkip && actualDueDate !== undefined && !isValidDateOnly(actualDueDate)) {
         return NextResponse.json({ error: "實際完成日格式無效" }, { status: 400 });
       }
       if (!isSkip) {
-        const targetIdx = initialMilestones.findIndex((m) => m.id === targetMilestone.id);
         const crossesWrapUp = initialMilestones.some(
           (m, idx) => idx < targetIdx && m.status !== "COMPLETED" && requiresWrapUpNotes(m.stageCode),
         );
@@ -619,8 +629,8 @@ export async function PUT(
         if (project.currentStage === "WRAP_UP" || project.currentStage === "LOST") {
           return NextResponse.json({ error: "目前案場階段不支援項目略過" }, { status: 409 });
         }
-        if (!targetMilestone || !isJumpableStageCode(targetMilestone.stageCode)) {
-          return NextResponse.json({ error: "立帳/結案與額外階段不可略過" }, { status: 400 });
+        if (!targetMilestone || !isSkippableStageCode(targetMilestone.stageCode)) {
+          return NextResponse.json({ error: "內部驗收、提交成果驗收、立帳/結案與額外階段不可略過" }, { status: 400 });
         }
       }
 

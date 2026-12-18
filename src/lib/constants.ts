@@ -448,12 +448,53 @@ export function isPreInstallStageCode(stageCode: string): boolean {
   );
 }
 
-/** 判斷里程碑代碼是否允許「一鍵跳轉」或「項目略過」（標準進度 1-1 ~ 6-5，不含第七階段與額外階段） */
+/** 判斷里程碑代碼是否屬於安裝及後續連動排程區（6-1 ~ 6-5 ＋ 7-1 加減帳） */
+export function isInstallChainStageCode(stageCode: string): boolean {
+  return isInstallStageCode(stageCode) || stageCode === "7-1";
+}
+
+/** 禁止使用「此項略過」或「以上略過」的子進度代碼（內部驗收、提交成果驗收、立帳/結案與額外階段） */
+export const NON_SKIPPABLE_STAGE_CODES = new Set<string>([
+  "6-4", "6-5", "7-1", "7-2", "7-3", "7-4", "X-1", "X-2",
+]);
+
+/** 判斷里程碑代碼是否允許單項「此項略過」或跳轉略過（1-1 ~ 6-3） */
+export function isSkippableStageCode(stageCode: string): boolean {
+  return (
+    STANDARD_MILESTONE_STAGE_CODES.includes(stageCode as MilestoneStageCode) &&
+    !NON_SKIPPABLE_STAGE_CODES.has(stageCode)
+  );
+}
+
+/** 判斷里程碑代碼是否允許「一鍵跳轉」目標（標準進度 1-1 ~ 6-5，不含第七階段與額外階段） */
 export function isJumpableStageCode(stageCode: string): boolean {
   return (
     STANDARD_MILESTONE_STAGE_CODES.includes(stageCode as MilestoneStageCode) &&
     !isClosureStageCode(stageCode)
   );
+}
+
+/**
+ * 依「6-5 提交成果驗收」完成日期計算「7-2 立帳」自動立帳日期：
+ * - 當月 5 日（含）之前 ➔ 當月 15 日
+ * - 當月 5 日之後 ➔ 次月 15 日
+ */
+export function computeAutoBillingDateFromAcceptance(
+  dateStr: string | null | undefined,
+): string | null {
+  if (!dateStr || typeof dateStr !== "string") return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr.trim());
+  if (!match) return null;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  if (!isValidCalendarDate(y, m, d)) return null;
+  if (d <= 5) {
+    return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-15`;
+  }
+  const nextYear = m === 12 ? y + 1 : y;
+  const nextMonth = m === 12 ? 1 : m + 1;
+  return `${String(nextYear).padStart(4, "0")}-${String(nextMonth).padStart(2, "0")}-15`;
 }
 
 /** 判斷里程碑是否為「已略過」（含系統自動略過、單項略過與一鍵跳轉略過） */

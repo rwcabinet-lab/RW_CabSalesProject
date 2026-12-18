@@ -50,6 +50,7 @@ import {
   isAutoTransitionStageCode,
   isClosureStageCode,
   isJumpableStageCode,
+  isSkippableStageCode,
   isMilestoneSkipped,
   parseInstallDaysInput,
 } from "@/lib/constants";
@@ -1364,9 +1365,15 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                                 ? "ℹ️ 依「進場日期 ＋ 安裝天數」推算完工，並同步重算後續安裝項目"
                                 : "ℹ️ 未勾選［後續日期同步平移］，僅更新進場安裝自身完工基準"}
                             </p>
+                          ) : m.stageCode === "7-1" ? (
+                            <p className={`mt-1 text-[11px] font-semibold ${canReorderMilestones && syncCascadeShift ? "text-blue-600" : "text-slate-500"}`}>
+                              {canReorderMilestones && syncCascadeShift
+                                ? "ℹ️ 已納入安裝段［後續日期同步平移］連動範圍"
+                                : "ℹ️ 勾選［後續日期同步平移］時可隨安裝進度連動平移"}
+                            </p>
                           ) : isClosureStageCode(m.stageCode) ? (
                             <p className="mt-1 text-[11px] text-slate-500 font-semibold">
-                              ℹ️ ［立帳/結案］採全手動設定日期，不連動平移後續項目
+                              ℹ️ ［立帳/結案］不參與等天數平移（7-2 立帳日可由 6-5 自動設定或手動微調）
                             </p>
                           ) : canReorderMilestones && syncCascadeShift ? (
                             <p className="mt-1 text-[11px] text-blue-600 font-semibold">
@@ -1606,7 +1613,7 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                                 <Sparkles className="w-3 h-3" /> {isAuditStage ? "審核完成" : "進度完成"}
                               </button>
                             ) : (
-                              canJumpOrSkip && isJumpableStageCode(m.stageCode) && (
+                              canJumpOrSkip && isSkippableStageCode(m.stageCode) && (
                                 <button
                                   type="button"
                                   disabled={isMutatingMilestones}
@@ -1808,7 +1815,12 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                   <button
                     type="button"
                     disabled={isMutatingMilestones}
-                    onClick={() => setJumpModal({ milestone: m, skip: true, actualDueDate: todayDate(), notes: "" })}
+                    onClick={() => {
+                      const crossesNonSkippable = sortedAllMilestones.some(
+                        (item) => item.status !== "COMPLETED" && item.stageOrder < m.stageOrder && !isSkippableStageCode(item.stageCode),
+                      );
+                      setJumpModal({ milestone: m, skip: !crossesNonSkippable, actualDueDate: todayDate(), notes: "" });
+                    }}
                     className="w-12 shrink-0 py-2 px-1.5 flex flex-col items-center justify-center leading-tight text-xs font-bold rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-600 hover:text-white hover:border-indigo-600 shadow-xs transition disabled:opacity-50"
                     title={`一鍵跳轉至【${MILESTONE_STAGE_LABELS[m.stageCode]}】`}
                   >
@@ -1921,7 +1933,7 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
           AUDIT_STAGE_CODES.has(completionModal.milestone.stageCode) &&
           !completionModal.milestone.auditSubmitted;
         const canToggleSkip =
-          canJumpOrSkip && isJumpableStageCode(completionModal.milestone.stageCode);
+          canJumpOrSkip && isSkippableStageCode(completionModal.milestone.stageCode);
         return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
@@ -2043,8 +2055,10 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
         const crossedItems = sortedAllMilestones.filter(
           (m) => m.status !== "COMPLETED" && m.stageOrder < jumpModal.milestone.stageOrder,
         );
+        const crossesNonSkippable = crossedItems.some((m) => !isSkippableStageCode(m.stageCode));
+        const effectiveSkip = !crossesNonSkippable && jumpModal.skip;
         const jumpWrapUpRequired =
-          !jumpModal.skip && crossedItems.some((m) => requiresWrapUpNotes(m.stageCode));
+          !effectiveSkip && crossedItems.some((m) => requiresWrapUpNotes(m.stageCode));
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
             <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
@@ -2063,22 +2077,25 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                     將跨過前面 {crossedItems.length} 個未完成項目，並直接啟動【{jumpModal.milestone.stageCode} {MILESTONE_STAGE_LABELS[jumpModal.milestone.stageCode]}】。
                   </p>
                   <p className="text-[11px] text-amber-800">
-                    中間若有需審核項目或派工將直接跳過，進場日與立帳日不受影響；後續前段預定日將以今日為基準重新推算。
+                    中間若有需審核項目或派工將直接跳過，進場日不受影響；後續前段預定日將以今日為基準重新推算（6-5 若重算將同步預排立帳日）。
                   </p>
                 </div>
-                <label className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-semibold text-slate-700 cursor-pointer select-none hover:bg-slate-100/80">
+                <label className={`flex items-center gap-2 rounded-lg border px-3 py-2 font-semibold select-none ${crossesNonSkippable ? "border-amber-200 bg-amber-50/70 text-amber-900 cursor-not-allowed" : "border-slate-200 bg-slate-50 text-slate-700 cursor-pointer hover:bg-slate-100/80"}`}>
                   <input
                     type="checkbox"
-                    checked={jumpModal.skip}
+                    checked={effectiveSkip}
+                    disabled={crossesNonSkippable}
                     onChange={(e) => setJumpModal({ ...jumpModal, skip: e.target.checked })}
-                    className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
                   />
                   <span>以上略過</span>
                   <span className="text-[11px] font-normal text-slate-500">
-                    （勾選時實際完成日留空，僅標示為已略過）
+                    {crossesNonSkippable
+                      ? "（跨過「6-4 內部驗收」不可略過，請填寫實際完成日）"
+                      : "（勾選時實際完成日留空，僅標示為已略過）"}
                   </span>
                 </label>
-                {!jumpModal.skip && (
+                {!effectiveSkip && (
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">實際完成日</label>
                     <input
