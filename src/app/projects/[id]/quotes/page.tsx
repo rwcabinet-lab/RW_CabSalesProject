@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -11,6 +11,7 @@ import {
   Copy,
   FileText,
   FolderPlus,
+  GraduationCap,
   GripVertical,
   Plus,
   Printer,
@@ -37,6 +38,7 @@ import type {
 } from "@/lib/quote-types";
 import { QuotePrintView } from "@/components/quotes/QuotePrintView";
 import { QuoteCatalogManagerModal } from "@/components/quotes/QuoteCatalogManagerModal";
+import { QuoteTutorialOverlay, type QuoteTourStep } from "@/components/quotes/QuoteTutorialOverlay";
 import { useToastStore } from "@/stores/useToastStore";
 
 interface ProjectQuoteSummary {
@@ -113,6 +115,29 @@ export default function ProjectQuotesPage() {
   const [printMode, setPrintMode] = useState<QuotePrintMode>("DETAIL");
   const [showCatalogManager, setShowCatalogManager] = useState(false);
   const [applyAmountType, setApplyAmountType] = useState<"SUBTOTAL" | "TOTAL">("TOTAL");
+
+  // 範例練習模式狀態（不影響正式報價單，結束後完整還原）
+  const [isPracticeMode, setIsPracticeMode] = useState(false);
+  const [tourStepIndex, setTourStepIndex] = useState(0);
+  const practiceBackupRef = useRef<{
+    activeVersionId?: string;
+    versionLabel: string;
+    quoteDate: string;
+    designCompany: string;
+    contactName: string;
+    contactPhone: string;
+    projectName: string;
+    siteAddress: string;
+    handlerName: string;
+    handlerPhone: string;
+    defaultDiscount: number;
+    includeFreight: boolean;
+    freightManualOverride: string;
+    items: QuoteLineItem[];
+    terms: QuoteTermSelection[];
+    customNotes: string;
+    collapsedIds: Record<string, boolean>;
+  } | null>(null);
 
   // 拖曳狀態與折疊狀態
   const [dragOverId, setDragOverId] = useState<string | null>(null);
@@ -401,6 +426,10 @@ export default function ProjectQuotesPage() {
 
   const handleSave = async (opts?: { saveAsNew?: boolean; applyToProject?: boolean }) => {
     if (!project) return;
+    if (isPracticeMode) {
+      showToast("目前為範例練習模式，不會儲存或套用至正式案場", "info");
+      return;
+    }
     setSaving(true);
     try {
       const saveAsNew = Boolean(opts?.saveAsNew);
@@ -456,6 +485,10 @@ export default function ProjectQuotesPage() {
   };
 
   const handleDeleteVersion = async (vId: string) => {
+    if (isPracticeMode) {
+      showToast("目前為範例練習模式，無法刪除正式版本", "info");
+      return;
+    }
     if (!project || !confirm("確定要刪除此版本的估價單嗎？")) return;
     try {
       const res = await fetch(`/api/projects/${project.id}/quotes`, {
@@ -479,6 +512,208 @@ export default function ProjectQuotesPage() {
       showToast("網路連線異常，刪除失敗", "error");
     }
   };
+
+  const tourSteps: QuoteTourStep[] = useMemo(() => {
+    const base: QuoteTourStep[] = [
+      {
+        id: "catalog",
+        target: "catalog-panel",
+        title: "從左側挑選品項（支援搜尋與分類）",
+        description: "這裡包含 10 大類別品項單價目錄，重複品名已加上規格／款別區隔。",
+        actionHint: "直接用滑鼠將品項拖曳到右側，或點擊品項右側「＋」快速加入。",
+      },
+      {
+        id: "add-group",
+        target: "add-group-btn",
+        title: "建立空間主項與分組副項",
+        description: "可依案場空間新增主項（A、B…）或分組副項（*），各自自動統計所屬金額與材積。",
+        actionHint: "點一下「＋空間主項」或「＋分組副項 (*)」體驗建立階層。",
+      },
+      {
+        id: "editor-list",
+        target: "editor-list",
+        title: "改尺寸、切單位、折疊與六點拖曳排序",
+        description: "櫃體切換「尺 / cm / mm」會自動換算且金額無尾差；只有按住左側六點圖示才能拖曳順序，點擊輸入框不會誤觸。",
+        actionHint: "試著改寬度 W、切換單位、點左邊箭頭折疊整組，或拖曳六點圖示排序。",
+      },
+      {
+        id: "freight",
+        target: "freight-bar",
+        title: "運費與材積自動連動",
+        description: "勾選「計入運費」會依施工地址比對 20 個區域運費表，總材積超過 1,100 自動 ×1.5、超過 1,300 自動 ×2。",
+        actionHint: "點一下勾選框切換計入運費，或試著輸入覆寫金額。",
+      },
+      {
+        id: "totals",
+        target: "totals-bar",
+        title: "即時總計與套用回 3-2 報價單",
+        description: "這裡即時彙算未稅合計、5% 稅金與含稅總計，正式單據可一鍵套用回本案場報價金額（不干擾 7-1 加減帳）。",
+        actionHint: "確認金額變化；練習模式已鎖定寫入，可放心操作。",
+      },
+      {
+        id: "print",
+        target: "print-btn",
+        title: "正式估價單預覽與列印 PDF",
+        description: "提供三種檢視切換：「展開所有明細」、「細項單價／小計空白」與「僅顯示空間主項總價」。",
+        actionHint: "點一下【預覽 / 列印 PDF】看看三種正式輸出格式。",
+      },
+      {
+        id: "save",
+        target: "save-btn",
+        title: "多版本儲存與改版管理",
+        description: "正式作業時可按「儲存」或「另存新版」保留初版、議價版、定案版，且舊單會鎖定當時單價。",
+        actionHint: "練習結束後系統會自動還原您原本的報價單畫面。",
+      },
+    ];
+    if (catalog?.canEdit) {
+      base.push({
+        id: "catalog-manager",
+        target: "catalog-manager-btn",
+        title: "主管專屬：價格表與條款維護",
+        description: "管理員、理級主管與業務主管可在此維護品項牌價、最小量、不計材積、運費表與標準條款。",
+        actionHint: "異動後僅影響新建立或重新選用之品項，不改動歷史估價單。",
+      });
+    }
+    return base;
+  }, [catalog?.canEdit]);
+
+  const startPracticeTutorial = useCallback(() => {
+    if (!catalog) return;
+    if (!isPracticeMode) {
+      practiceBackupRef.current = {
+        activeVersionId,
+        versionLabel,
+        quoteDate,
+        designCompany,
+        contactName,
+        contactPhone,
+        projectName,
+        siteAddress,
+        handlerName,
+        handlerPhone,
+        defaultDiscount,
+        includeFreight,
+        freightManualOverride,
+        items: structuredClone(items),
+        terms: structuredClone(terms),
+        customNotes,
+        collapsedIds: { ...collapsedIds },
+      };
+
+      const wardrobeCat = catalog.items.find((i) => i.name === "開放衣櫃") || catalog.items[0];
+      const drawerCat = catalog.items.find((i) => i.name.includes("外抽_川湖"));
+      const stripCat = catalog.items.find((i) => i.name === "鋁條燈");
+
+      const demoItems: QuoteLineItem[] = [
+        {
+          id: "demo_grp_a",
+          kind: "GROUP",
+          groupCode: "A",
+          name: "主臥室（練習範例）",
+          qty: 1,
+          unit: "座",
+          baseUnit: "座",
+          allowedUnits: ["座"],
+          pricingKind: "COUNT",
+          listPrice: 0,
+          discount: 1,
+          minQty: 1,
+          note: "",
+        },
+        {
+          id: "demo_sub_1",
+          kind: "SUBGROUP",
+          name: "衣櫃區",
+          qty: 0,
+          unit: "",
+          baseUnit: "",
+          allowedUnits: [],
+          pricingKind: "COUNT",
+          listPrice: 0,
+          discount: 1,
+          minQty: 0,
+          note: "",
+        },
+      ];
+
+      if (wardrobeCat) {
+        const w = createQuoteItemFromCatalog(wardrobeCat, 0.8, "demo_it_1");
+        w.widthMm = 2400;
+        w.heightMm = 2400;
+        w.depthMm = 600;
+        w.qty = 1;
+        demoItems.push(w);
+      }
+      if (drawerCat) {
+        const d = createQuoteItemFromCatalog(drawerCat, 0.8, "demo_it_2");
+        d.qty = 2;
+        demoItems.push(d);
+      }
+      if (stripCat) {
+        const s = createQuoteItemFromCatalog(stripCat, 0.8, "demo_it_3");
+        s.widthMm = 1800;
+        s.qty = 1;
+        demoItems.push(s);
+      }
+
+      setActiveVersionId(undefined);
+      setVersionLabel("範例練習估價單");
+      setSiteAddress("台南市仁德區");
+      setDefaultDiscount(0.8);
+      setIncludeFreight(true);
+      setFreightManualOverride("");
+      setItems(demoItems);
+      setCollapsedIds({});
+      setIsPracticeMode(true);
+    }
+    setTourStepIndex(0);
+  }, [
+    activeVersionId,
+    catalog,
+    collapsedIds,
+    contactName,
+    contactPhone,
+    customNotes,
+    defaultDiscount,
+    designCompany,
+    freightManualOverride,
+    handlerName,
+    handlerPhone,
+    includeFreight,
+    isPracticeMode,
+    items,
+    projectName,
+    quoteDate,
+    siteAddress,
+    terms,
+    versionLabel,
+  ]);
+
+  const exitPracticeTutorial = useCallback(() => {
+    const backup = practiceBackupRef.current;
+    if (backup) {
+      setActiveVersionId(backup.activeVersionId);
+      setVersionLabel(backup.versionLabel);
+      setQuoteDate(backup.quoteDate);
+      setDesignCompany(backup.designCompany);
+      setContactName(backup.contactName);
+      setContactPhone(backup.contactPhone);
+      setProjectName(backup.projectName);
+      setSiteAddress(backup.siteAddress);
+      setHandlerName(backup.handlerName);
+      setHandlerPhone(backup.handlerPhone);
+      setDefaultDiscount(backup.defaultDiscount);
+      setIncludeFreight(backup.includeFreight);
+      setFreightManualOverride(backup.freightManualOverride);
+      setItems(backup.items);
+      setTerms(backup.terms);
+      setCustomNotes(backup.customNotes);
+      setCollapsedIds(backup.collapsedIds);
+      practiceBackupRef.current = null;
+    }
+    setIsPracticeMode(false);
+    setTourStepIndex(0);
+  }, []);
 
   if (loading) {
     return (
@@ -560,9 +795,18 @@ export default function ProjectQuotesPage() {
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
             )}
+            <button
+              type="button"
+              onClick={startPracticeTutorial}
+              className="flex h-8 items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
+              title="開啟範例練習模式，直接用滑鼠點擊操作（不影響正式報價單）"
+            >
+              <GraduationCap className="h-3.5 w-3.5" /> 操作教學
+            </button>
             {catalog.canEdit && (
               <button
                 type="button"
+                data-tour="catalog-manager-btn"
                 onClick={() => setShowCatalogManager(true)}
                 className="flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
               >
@@ -571,6 +815,7 @@ export default function ProjectQuotesPage() {
             )}
             <button
               type="button"
+              data-tour="print-btn"
               onClick={() => setShowPrintPreview(true)}
               className="flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
             >
@@ -578,7 +823,7 @@ export default function ProjectQuotesPage() {
             </button>
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || isPracticeMode}
               onClick={() => handleSave({ saveAsNew: true })}
               className="flex h-8 items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
             >
@@ -586,7 +831,8 @@ export default function ProjectQuotesPage() {
             </button>
             <button
               type="button"
-              disabled={saving}
+              data-tour="save-btn"
+              disabled={saving || isPracticeMode}
               onClick={() => handleSave()}
               className="flex h-8 items-center gap-1 rounded-md bg-blue-600 px-3 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
             >
@@ -596,11 +842,33 @@ export default function ProjectQuotesPage() {
         </div>
       </div>
 
+      {/* 範例練習模式提醒橫幅 */}
+      {isPracticeMode && (
+        <div className="border-b border-amber-300 bg-amber-50 px-4 py-2 no-print">
+          <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2 text-xs font-bold text-amber-900">
+            <span className="flex items-center gap-1.5">
+              <GraduationCap className="h-4 w-4 text-amber-700" />
+              目前為「範例練習模式」：您可以安心用滑鼠點擊、拖曳與改數字，不會影響正式報價單（已鎖定儲存與套用）。
+            </span>
+            <button
+              type="button"
+              onClick={exitPracticeTutorial}
+              className="rounded-md bg-amber-700 px-3 py-1 text-xs font-bold text-white hover:bg-amber-800"
+            >
+              結束練習並還原
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 主作業區：雙欄拖曳排版 */}
       <div className="mx-auto grid max-w-[1600px] grid-cols-1 gap-4 px-4 pt-4 lg:grid-cols-12 no-print">
         {/* 左側：品項單價目錄 */}
         <aside className="lg:col-span-4 xl:col-span-3">
-          <div className="sticky top-[124px] flex max-h-[calc(100vh-145px)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+          <div
+            data-tour="catalog-panel"
+            className="sticky top-[124px] flex max-h-[calc(100vh-145px)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm"
+          >
             <div className="border-b border-slate-200 p-3">
               <div className="mb-2 flex items-center justify-between">
                 <h2 className="text-xs font-extrabold text-slate-800">
@@ -825,6 +1093,7 @@ export default function ProjectQuotesPage() {
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
+                  data-tour="add-group-btn"
                   onClick={handleAddGroup}
                   className="flex h-7 items-center gap-1 rounded bg-blue-600 px-2.5 text-xs font-bold text-white hover:bg-blue-700"
                 >
@@ -845,7 +1114,7 @@ export default function ProjectQuotesPage() {
                   ＋自訂細項
                 </button>
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div data-tour="freight-bar" className="flex flex-wrap items-center gap-2 text-xs">
                 <label className="flex items-center gap-1.5 font-semibold text-slate-700">
                   <input
                     type="checkbox"
@@ -878,6 +1147,7 @@ export default function ProjectQuotesPage() {
 
             {/* 拖曳明細列表 */}
             <div
+              data-tour="editor-list"
               className={`min-h-[260px] space-y-1.5 p-3 transition ${
                 dragOverCanvas ? "bg-blue-50/50 ring-2 ring-inset ring-blue-300" : ""
               }`}
@@ -1248,7 +1518,10 @@ export default function ProjectQuotesPage() {
             </div>
 
             {/* 金額總計與回寫區 */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-3">
+            <div
+              data-tour="totals-bar"
+              className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-3"
+            >
               <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
                 <div>
                   <span className="text-slate-500">估算總材積：</span>
@@ -1289,7 +1562,7 @@ export default function ProjectQuotesPage() {
                 </select>
                 <button
                   type="button"
-                  disabled={saving}
+                  disabled={saving || isPracticeMode}
                   onClick={() => handleSave({ applyToProject: true })}
                   className="flex h-8 items-center gap-1 rounded-md bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
@@ -1454,6 +1727,17 @@ export default function ProjectQuotesPage() {
             setCatalog(next);
             showToast("已更新價格表與標準條款設定", "success");
           }}
+        />
+      )}
+
+      {/* 互動式範例練習教學導覽（僅在練習模式且未開啟預覽/維護彈窗時顯示聚光燈） */}
+      {isPracticeMode && !showPrintPreview && !showCatalogManager && (
+        <QuoteTutorialOverlay
+          steps={tourSteps}
+          stepIndex={tourStepIndex}
+          onPrev={() => setTourStepIndex((i) => Math.max(0, i - 1))}
+          onNext={() => setTourStepIndex((i) => Math.min(tourSteps.length - 1, i + 1))}
+          onClose={exitPracticeTutorial}
         />
       )}
     </div>
