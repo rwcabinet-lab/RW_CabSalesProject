@@ -29,6 +29,7 @@ import {
   RefreshCw,
   Undo2,
   FastForward,
+  FileText,
 } from "lucide-react";
 import {
   MILESTONE_DEFAULT_DAYS,
@@ -1637,6 +1638,17 @@ export default function MilestonesPage({ params }: { params: { id: string } }) {
                             >
                               <RotateCcw className="w-3 h-3 text-amber-600" /> {rollingBack ? "回退中..." : "回退至此"}
                             </button>
+                          )}
+
+                          {/* [連工帶料估價單] 僅限 3-2 報價單，不混入 7-1 加減帳 */}
+                          {m.stageCode === "3-2" && (
+                            <Link
+                              href={`/projects/${projectId}/quotes`}
+                              className="h-7 px-2.5 flex items-center justify-center gap-1 text-xs font-bold rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition"
+                              title="開啟拖曳式連工帶料估價單"
+                            >
+                              <FileText className="w-3 h-3" /> 估價單
+                            </Link>
                           )}
 
                           {/* [歷次紀錄] 移至 [編輯時程與負責人] 左側 */}

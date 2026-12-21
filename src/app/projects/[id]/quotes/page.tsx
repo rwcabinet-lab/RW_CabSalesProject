@@ -1,0 +1,1349 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FileText,
+  FolderPlus,
+  GripVertical,
+  Plus,
+  Printer,
+  Save,
+  Search,
+  Settings2,
+  Trash2,
+  Truck,
+  X,
+} from "lucide-react";
+import { DEFAULT_QUOTE_CATALOG_CATEGORIES } from "@/lib/quote-default-data";
+import {
+  calculateQuotation,
+  createQuoteItemFromCatalog,
+  getSwitchableUnits,
+} from "@/lib/quote-engine";
+import type {
+  QuotationVersion,
+  QuoteCatalogItem,
+  QuoteCatalogPayload,
+  QuoteLineItem,
+  QuotePrintMode,
+  QuoteTermSelection,
+} from "@/lib/quote-types";
+import { QuotePrintView } from "@/components/quotes/QuotePrintView";
+import { QuoteCatalogManagerModal } from "@/components/quotes/QuoteCatalogManagerModal";
+import { useToastStore } from "@/stores/useToastStore";
+
+interface ProjectQuoteSummary {
+  id: string;
+  projectName: string;
+  siteAddress: string;
+  quoteAmount: number | null;
+  cost: number | null;
+  customerName: string;
+  customerPhone: string;
+  defaultDiscount: number;
+  salesRepName: string;
+}
+
+const fmtInt = (n: number) => Math.round(n || 0).toLocaleString("zh-TW");
+const fmtNum = (n: number) =>
+  Number.isInteger(n)
+    ? n.toLocaleString("zh-TW")
+    : n.toLocaleString("zh-TW", { maximumFractionDigits: 2 });
+
+function todayIso(): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const y = parts.find((p) => p.type === "year")?.value || "2026";
+  const m = parts.find((p) => p.type === "month")?.value || "01";
+  const d = parts.find((p) => p.type === "day")?.value || "01";
+  return `${y}-${m}-${d}`;
+}
+
+function makeId(prefix = "ql"): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export default function ProjectQuotesPage() {
+  const params = useParams();
+  const projectId = String(params?.id || "");
+  const showToast = useToastStore((s) => s.addToast);
+
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [project, setProject] = useState<ProjectQuoteSummary | null>(null);
+  const [catalog, setCatalog] = useState<QuoteCatalogPayload | null>(null);
+  const [versions, setVersions] = useState<QuotationVersion[]>([]);
+
+  // 當前編輯中之表單狀態
+  const [activeVersionId, setActiveVersionId] = useState<string | undefined>(undefined);
+  const [versionLabel, setVersionLabel] = useState("連工帶料初版估價單");
+  const [quoteDate, setQuoteDate] = useState(todayIso);
+  const [designCompany, setDesignCompany] = useState("");
+  const [contactName, setContactName] = useState("");
+  const [contactPhone, setContactPhone] = useState("");
+  const [projectName, setProjectName] = useState("");
+  const [siteAddress, setSiteAddress] = useState("");
+  const [handlerName, setHandlerName] = useState("");
+  const [handlerPhone, setHandlerPhone] = useState("");
+  const [defaultDiscount, setDefaultDiscount] = useState(1);
+  const [includeFreight, setIncludeFreight] = useState(true);
+  const [freightManualOverride, setFreightManualOverride] = useState<string>("");
+  const [items, setItems] = useState<QuoteLineItem[]>([]);
+  const [terms, setTerms] = useState<QuoteTermSelection[]>([]);
+  const [customNotes, setCustomNotes] = useState("");
+
+  // UI 狀態
+  const [search, setSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
+  const [headerExpanded, setHeaderExpanded] = useState(false);
+  const [termsExpanded, setTermsExpanded] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [showPrintPreview, setShowPrintPreview] = useState(false);
+  const [printMode, setPrintMode] = useState<QuotePrintMode>("DETAIL");
+  const [showCatalogManager, setShowCatalogManager] = useState(false);
+  const [applyAmountType, setApplyAmountType] = useState<"SUBTOTAL" | "TOTAL">("TOTAL");
+
+  // 拖曳狀態
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [dragOverCanvas, setDragOverCanvas] = useState(false);
+
+  const loadVersionIntoEditor = useCallback(
+    (v: QuotationVersion) => {
+      setActiveVersionId(v.id);
+      setVersionLabel(v.label);
+      setQuoteDate(v.quoteDate);
+      setDesignCompany(v.designCompany);
+      setContactName(v.contactName);
+      setContactPhone(v.contactPhone);
+      setProjectName(v.projectName);
+      setSiteAddress(v.siteAddress);
+      setHandlerName(v.handlerName);
+      setHandlerPhone(v.handlerPhone);
+      setDefaultDiscount(v.defaultDiscount);
+      setIncludeFreight(v.includeFreight);
+      setFreightManualOverride(
+        v.freightManualOverride != null ? String(v.freightManualOverride) : "",
+      );
+      setItems(structuredClone(v.items));
+      setTerms(structuredClone(v.terms));
+      setCustomNotes(v.customNotes || "");
+    },
+    [],
+  );
+
+  const initFreshDraft = useCallback(
+    (proj: ProjectQuoteSummary, cat: QuoteCatalogPayload, nextNum: number) => {
+      setActiveVersionId(undefined);
+      setVersionLabel(`v${nextNum} 連工帶料估價單`);
+      setQuoteDate(todayIso());
+      setDesignCompany(proj.customerName || "");
+      setContactName("");
+      setContactPhone(proj.customerPhone || "");
+      setProjectName(proj.projectName || "");
+      setSiteAddress(proj.siteAddress || "");
+      setHandlerName(proj.salesRepName || "");
+      setHandlerPhone(cat.header.phone || "");
+      setDefaultDiscount(proj.defaultDiscount || 1);
+      setIncludeFreight(true);
+      setFreightManualOverride("");
+      setItems([
+        {
+          id: makeId("grp"),
+          kind: "GROUP",
+          groupCode: "A",
+          name: "主空間",
+          qty: 1,
+          unit: "座",
+          baseUnit: "座",
+          allowedUnits: ["座"],
+          pricingKind: "COUNT",
+          listPrice: 0,
+          discount: 1,
+          minQty: 1,
+          note: "",
+        },
+      ]);
+      setTerms(
+        cat.terms.map((t) => ({
+          id: t.id,
+          text: t.text,
+          checked: t.defaultChecked,
+        })),
+      );
+      setCustomNotes("");
+    },
+    [],
+  );
+
+  useEffect(() => {
+    let active = true;
+    const fetchData = async () => {
+      setLoading(true);
+      setErrorMsg(null);
+      try {
+        const res = await fetch(`/api/projects/${projectId}/quotes`);
+        const data = await res.json();
+        if (!res.ok) {
+          if (active) setErrorMsg(data.error || "無法載入案場估價單資料");
+          return;
+        }
+        if (!active) return;
+        setProject(data.project);
+        setCatalog(data.catalog);
+        setVersions(data.versions || []);
+        if (data.versions && data.versions.length > 0) {
+          loadVersionIntoEditor(data.versions[0]);
+        } else {
+          initFreshDraft(data.project, data.catalog, 1);
+        }
+      } catch {
+        if (active) setErrorMsg("網路連線異常，載入失敗");
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    if (projectId) fetchData();
+    return () => {
+      active = false;
+    };
+  }, [projectId, loadVersionIntoEditor, initFreshDraft]);
+
+  // 即時計算
+  const totals = useMemo(() => {
+    return calculateQuotation({
+      items,
+      includeFreight,
+      siteAddress,
+      freightRates: catalog?.freightRates || [],
+      freightManualOverride:
+        freightManualOverride.trim() !== "" && Number.isFinite(Number(freightManualOverride))
+          ? Math.round(Number(freightManualOverride))
+          : null,
+      catalogItems: catalog?.items || [],
+    });
+  }, [items, includeFreight, siteAddress, catalog, freightManualOverride]);
+
+  const filteredCatalog = useMemo(() => {
+    const list = (catalog?.items || []).filter((c) => c.active !== false);
+    return list.filter((c) => {
+      if (categoryFilter !== "ALL" && c.category !== categoryFilter) return false;
+      if (!search.trim()) return true;
+      const kw = search.trim().toLowerCase();
+      return (
+        c.name.toLowerCase().includes(kw) ||
+        (c.specLabel || "").toLowerCase().includes(kw) ||
+        c.category.toLowerCase().includes(kw)
+      );
+    });
+  }, [catalog, categoryFilter, search]);
+
+  const insertCatalogItem = useCallback(
+    (catItem: QuoteCatalogItem, afterId?: string) => {
+      const next = createQuoteItemFromCatalog(catItem, defaultDiscount, makeId("it"));
+      setItems((prev) => {
+        if (!afterId) return [...prev, next];
+        const idx = prev.findIndex((i) => i.id === afterId);
+        if (idx < 0) return [...prev, next];
+        const copy = [...prev];
+        copy.splice(idx + 1, 0, next);
+        return copy;
+      });
+    },
+    [defaultDiscount],
+  );
+
+  const handleAddGroup = () => {
+    const groupCount = items.filter((i) => i.kind === "GROUP").length;
+    const code = String.fromCharCode(65 + Math.min(25, groupCount));
+    setItems((prev) => [
+      ...prev,
+      {
+        id: makeId("grp"),
+        kind: "GROUP",
+        groupCode: code,
+        name: `空間 ${code}`,
+        qty: 1,
+        unit: "座",
+        baseUnit: "座",
+        allowedUnits: ["座"],
+        pricingKind: "COUNT",
+        listPrice: 0,
+        discount: 1,
+        minQty: 1,
+        note: "",
+      },
+    ]);
+  };
+
+  const handleAddSubgroup = () => {
+    setItems((prev) => [
+      ...prev,
+      {
+        id: makeId("sub"),
+        kind: "SUBGROUP",
+        name: "分組說明",
+        qty: 0,
+        unit: "",
+        baseUnit: "",
+        allowedUnits: [],
+        pricingKind: "COUNT",
+        listPrice: 0,
+        discount: 1,
+        minQty: 0,
+        note: "",
+      },
+    ]);
+  };
+
+  const handleAddCustomItem = () => {
+    setItems((prev) => [
+      ...prev,
+      {
+        id: makeId("cus"),
+        kind: "ITEM",
+        catalogItemId: null,
+        category: "自訂",
+        name: "自訂項目",
+        qty: 1,
+        unit: "式",
+        baseUnit: "式",
+        allowedUnits: ["式", "組", "支", "片", "才", "尺"],
+        pricingKind: "COUNT",
+        listPrice: 0,
+        discount: 1,
+        minQty: 1,
+        excludeVolume: true,
+        note: "",
+      },
+    ]);
+  };
+
+  const updateItem = (id: string, patch: Partial<QuoteLineItem>) => {
+    setItems((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+  };
+
+  const removeItem = (id: string) => {
+    setItems((prev) => prev.filter((row) => row.id !== id));
+  };
+
+  const moveItem = (draggedId: string, targetId: string) => {
+    if (draggedId === targetId) return;
+    setItems((prev) => {
+      const fromIdx = prev.findIndex((i) => i.id === draggedId);
+      const toIdx = prev.findIndex((i) => i.id === targetId);
+      if (fromIdx < 0 || toIdx < 0) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(toIdx, 0, moved);
+      return copy;
+    });
+  };
+
+  const handleApplyDiscountToAll = () => {
+    setItems((prev) =>
+      prev.map((row) => (row.kind === "ITEM" ? { ...row, discount: defaultDiscount } : row)),
+    );
+    showToast(`已將折數 ${defaultDiscount} 套用至所有細項`, "success");
+  };
+
+  const handleSave = async (opts?: { saveAsNew?: boolean; applyToProject?: boolean }) => {
+    if (!project) return;
+    setSaving(true);
+    try {
+      const saveAsNew = Boolean(opts?.saveAsNew);
+      const applyToProject = Boolean(opts?.applyToProject);
+      const res = await fetch(`/api/projects/${project.id}/quotes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: saveAsNew ? undefined : activeVersionId,
+          label: saveAsNew ? `${versionLabel} (副本)` : versionLabel,
+          status: applyToProject ? "FINAL" : "DRAFT",
+          quoteDate,
+          designCompany,
+          contactName,
+          contactPhone,
+          projectName,
+          siteAddress,
+          handlerName,
+          handlerPhone,
+          defaultDiscount,
+          includeFreight,
+          freightManualOverride:
+            freightManualOverride.trim() !== "" ? Math.round(Number(freightManualOverride)) : null,
+          items,
+          terms,
+          customNotes,
+          applyToProject,
+          applyAmountType,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "儲存失敗", "error");
+        return;
+      }
+      setVersions(data.versions || []);
+      setActiveVersionId(data.version.id);
+      setVersionLabel(data.version.label);
+      if (data.appliedQuoteAmount != null) {
+        setProject((prev) => (prev ? { ...prev, quoteAmount: data.appliedQuoteAmount } : prev));
+        showToast(
+          `已儲存估價單並套用報價金額 NT$ ${fmtInt(data.appliedQuoteAmount)} 至本案場（不影響加減帳）`,
+          "success",
+        );
+      } else {
+        showToast(saveAsNew ? "已另存新版本估價單" : "已儲存估價單", "success");
+      }
+    } catch {
+      showToast("網路連線異常，儲存失敗", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteVersion = async (vId: string) => {
+    if (!project || !confirm("確定要刪除此版本的估價單嗎？")) return;
+    try {
+      const res = await fetch(`/api/projects/${project.id}/quotes`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ versionId: vId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "刪除失敗", "error");
+        return;
+      }
+      const nextVersions = data.versions || [];
+      setVersions(nextVersions);
+      if (activeVersionId === vId) {
+        if (nextVersions.length > 0) loadVersionIntoEditor(nextVersions[0]);
+        else if (catalog) initFreshDraft(project, catalog, 1);
+      }
+      showToast("已刪除該版本估價單", "success");
+    } catch {
+      showToast("網路連線異常，刪除失敗", "error");
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="flex min-h-[60vh] items-center justify-center text-sm text-slate-500">
+        載入連工帶料估價系統中...
+      </div>
+    );
+  }
+
+  if (errorMsg || !project || !catalog) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-12 text-center">
+        <p className="text-sm font-semibold text-red-600">{errorMsg || "找不到案場資料"}</p>
+        <Link
+          href={`/projects/${projectId}/milestones`}
+          className="mt-4 inline-flex items-center gap-1.5 rounded-md bg-slate-800 px-4 py-2 text-xs font-bold text-white"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" /> 返回案場明細
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 pb-10">
+      {/* 頂部工具列 */}
+      <div className="sticky top-14 z-30 border-b border-slate-200 bg-white/95 backdrop-blur no-print">
+        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href={`/projects/${project.id}/milestones`}
+              className="flex h-8 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> 返回案場明細
+            </Link>
+            <div>
+              <div className="flex items-center gap-2">
+                <FileText className="h-4 w-4 text-blue-600" />
+                <h1 className="text-sm font-extrabold text-slate-900">
+                  {project.projectName} — 連工帶料估價單（3-2 報價單）
+                </h1>
+              </div>
+              <div className="text-[11px] text-slate-500">
+                客戶：{project.customerName} ・ 預設折數：{project.defaultDiscount}
+                {project.quoteAmount != null && ` ・ 目前案場報價：NT$ ${fmtInt(project.quoteAmount)}`}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* 版本切換 */}
+            <select
+              value={activeVersionId || "__new__"}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === "__new__") {
+                  initFreshDraft(project, catalog, versions.length + 1);
+                } else {
+                  const found = versions.find((v) => v.id === val);
+                  if (found) loadVersionIntoEditor(found);
+                }
+              }}
+              className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs font-medium"
+            >
+              <option value="__new__">＋ 建立新估價單</option>
+              {versions.map((v) => (
+                <option key={v.id} value={v.id}>
+                  v{v.versionNumber} {v.label}（${fmtInt(v.totalAmount)}）
+                </option>
+              ))}
+            </select>
+            {activeVersionId && (
+              <button
+                type="button"
+                onClick={() => handleDeleteVersion(activeVersionId)}
+                className="flex h-8 w-8 items-center justify-center rounded-md border border-red-200 text-red-500 hover:bg-red-50"
+                title="刪除此版本"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {catalog.canEdit && (
+              <button
+                type="button"
+                onClick={() => setShowCatalogManager(true)}
+                className="flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+              >
+                <Settings2 className="h-3.5 w-3.5 text-amber-600" /> 價格表維護
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowPrintPreview(true)}
+              className="flex h-8 items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+            >
+              <Printer className="h-3.5 w-3.5 text-slate-600" /> 預覽 / 列印 PDF
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => handleSave({ saveAsNew: true })}
+              className="flex h-8 items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+            >
+              <Copy className="h-3.5 w-3.5" /> 另存新版
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => handleSave()}
+              className="flex h-8 items-center gap-1 rounded-md bg-blue-600 px-3 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              <Save className="h-3.5 w-3.5" /> {saving ? "儲存中..." : "儲存"}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* 主作業區：雙欄拖曳排版 */}
+      <div className="mx-auto grid max-w-[1600px] grid-cols-1 gap-4 px-4 pt-4 lg:grid-cols-12 no-print">
+        {/* 左側：品項單價目錄 */}
+        <aside className="lg:col-span-4 xl:col-span-3">
+          <div className="sticky top-[124px] flex max-h-[calc(100vh-145px)] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            <div className="border-b border-slate-200 p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <h2 className="text-xs font-extrabold text-slate-800">
+                  品項單價目錄（拖曳至右側）
+                </h2>
+                <span className="text-[10px] font-semibold text-slate-400">
+                  {filteredCatalog.length} 項
+                </span>
+              </div>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="搜尋品名、規格、尺寸..."
+                  className="h-8 w-full rounded-md border border-slate-300 pl-8 pr-2 text-xs focus:border-blue-500 focus:outline-none"
+                />
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1">
+                <button
+                  type="button"
+                  onClick={() => setCategoryFilter("ALL")}
+                  className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                    categoryFilter === "ALL"
+                      ? "bg-slate-800 text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  全部
+                </button>
+                {DEFAULT_QUOTE_CATALOG_CATEGORIES.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setCategoryFilter(c)}
+                    className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                      categoryFilter === c
+                        ? "bg-blue-600 text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    {c}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5">
+              {filteredCatalog.map((item) => (
+                <div
+                  key={item.id}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData("application/x-quote-catalog", JSON.stringify(item));
+                    e.dataTransfer.effectAllowed = "copy";
+                  }}
+                  className="group flex cursor-grab items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-2 transition hover:border-blue-400 hover:bg-blue-50/40 active:cursor-grabbing"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="shrink-0 rounded bg-slate-100 px-1 py-0.5 text-[10px] font-bold text-slate-600">
+                        {item.category}
+                      </span>
+                      <span className="truncate text-xs font-bold text-slate-800">
+                        {item.name}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+                      {item.specLabel && <span className="text-blue-700">{item.specLabel}</span>}
+                      <span className="font-semibold text-slate-700">
+                        牌價 ${fmtNum(item.listPrice)}/{item.baseUnit}
+                      </span>
+                      {item.excludeVolume && (
+                        <span className="rounded bg-rose-50 px-1 text-[10px] text-rose-600">
+                          不計材積
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => insertCatalogItem(item)}
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white"
+                    title="點擊加入估價單"
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </aside>
+
+        {/* 右側：估價單編輯區 */}
+        <section className="space-y-3 lg:col-span-8 xl:col-span-9">
+          {/* 基本資訊折疊卡 */}
+          <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+            <button
+              type="button"
+              onClick={() => setHeaderExpanded((prev) => !prev)}
+              className="flex w-full items-center justify-between px-4 py-2.5 text-left"
+            >
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="font-extrabold text-slate-800">估價單抬頭與折數設定</span>
+                <span className="text-slate-500">版本：{versionLabel}</span>
+                <span className="text-slate-500">日期：{quoteDate}</span>
+                <span className="rounded bg-blue-50 px-2 py-0.5 font-bold text-blue-700">
+                  折數：{defaultDiscount}
+                </span>
+              </div>
+              {headerExpanded ? (
+                <ChevronDown className="h-4 w-4 text-slate-400" />
+              ) : (
+                <ChevronRight className="h-4 w-4 text-slate-400" />
+              )}
+            </button>
+            {headerExpanded && (
+              <div className="grid grid-cols-1 gap-3 border-t border-slate-100 p-4 sm:grid-cols-2 md:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-slate-600">版本名稱</label>
+                  <input
+                    type="text"
+                    value={versionLabel}
+                    onChange={(e) => setVersionLabel(e.target.value)}
+                    className="h-8 w-full rounded border border-slate-300 px-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-slate-600">報價日期</label>
+                  <input
+                    type="date"
+                    value={quoteDate}
+                    onChange={(e) => setQuoteDate(e.target.value)}
+                    className="h-8 w-full rounded border border-slate-300 px-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-slate-600">設計公司／客戶</label>
+                  <input
+                    type="text"
+                    value={designCompany}
+                    onChange={(e) => setDesignCompany(e.target.value)}
+                    className="h-8 w-full rounded border border-slate-300 px-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-slate-600">預設折數</label>
+                  <div className="flex gap-1">
+                    <input
+                      type="number"
+                      min={0}
+                      max={2}
+                      step="0.01"
+                      value={defaultDiscount}
+                      onChange={(e) => setDefaultDiscount(Number(e.target.value) || 0)}
+                      className="h-8 w-full rounded border border-slate-300 px-2 text-xs font-bold"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleApplyDiscountToAll}
+                      className="shrink-0 rounded bg-slate-800 px-2 text-[11px] font-bold text-white hover:bg-slate-700"
+                    >
+                      套用全部
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-slate-600">聯絡人員</label>
+                  <input
+                    type="text"
+                    value={contactName}
+                    onChange={(e) => setContactName(e.target.value)}
+                    className="h-8 w-full rounded border border-slate-300 px-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-slate-600">聯絡電話</label>
+                  <input
+                    type="text"
+                    value={contactPhone}
+                    onChange={(e) => setContactPhone(e.target.value)}
+                    className="h-8 w-full rounded border border-slate-300 px-2 text-xs"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                    施工地址（自動比對運費區域）
+                  </label>
+                  <input
+                    type="text"
+                    value={siteAddress}
+                    onChange={(e) => setSiteAddress(e.target.value)}
+                    className="h-8 w-full rounded border border-slate-300 px-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-slate-600">承辦人員</label>
+                  <input
+                    type="text"
+                    value={handlerName}
+                    onChange={(e) => setHandlerName(e.target.value)}
+                    className="h-8 w-full rounded border border-slate-300 px-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-bold text-slate-600">承辦電話</label>
+                  <input
+                    type="text"
+                    value={handlerPhone}
+                    onChange={(e) => setHandlerPhone(e.target.value)}
+                    className="h-8 w-full rounded border border-slate-300 px-2 text-xs"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 估價明細編輯區 */}
+          <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleAddGroup}
+                  className="flex h-7 items-center gap-1 rounded bg-blue-600 px-2.5 text-xs font-bold text-white hover:bg-blue-700"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" /> ＋空間主項
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAddSubgroup}
+                  className="flex h-7 items-center gap-1 rounded bg-amber-100 px-2.5 text-xs font-bold text-amber-800 hover:bg-amber-200"
+                >
+                  ＋分組副項 (*)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAddCustomItem}
+                  className="flex h-7 items-center gap-1 rounded border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  ＋自訂細項
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <label className="flex items-center gap-1.5 font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={includeFreight}
+                    onChange={(e) => setIncludeFreight(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-blue-600"
+                  />
+                  <Truck className="h-3.5 w-3.5 text-sky-600" />
+                  計入運費
+                </label>
+                {includeFreight && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-slate-500">
+                      {totals.matchedFreightRate
+                        ? `${totals.matchedFreightRate.district || totals.matchedFreightRate.city} 建議 $${fmtInt(totals.suggestedFreightAmount)}${totals.freightMultiplier > 1 ? ` (×${totals.freightMultiplier})` : ""}`
+                        : "未比對到區域"}
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      placeholder="覆寫金額"
+                      value={freightManualOverride}
+                      onChange={(e) => setFreightManualOverride(e.target.value)}
+                      className="h-7 w-24 rounded border border-slate-300 px-1.5 text-right text-xs"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 拖曳明細列表 */}
+            <div
+              className={`min-h-[260px] space-y-1.5 p-3 transition ${
+                dragOverCanvas ? "bg-blue-50/50 ring-2 ring-inset ring-blue-300" : ""
+              }`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOverCanvas(true);
+              }}
+              onDragLeave={() => setDragOverCanvas(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOverCanvas(false);
+                setDragOverId(null);
+                const catJson = e.dataTransfer.getData("application/x-quote-catalog");
+                if (catJson) {
+                  try {
+                    const catItem = JSON.parse(catJson) as QuoteCatalogItem;
+                    insertCatalogItem(catItem);
+                  } catch {
+                    // ignore invalid drop
+                  }
+                }
+              }}
+            >
+              {items.length === 0 && (
+                <div className="flex h-52 flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-200 text-center text-xs text-slate-400">
+                  <p className="font-semibold text-slate-500">將左側品項拖曳到此處開始估價</p>
+                  <p className="mt-1">也可點擊左側「＋」快速加入，或先新增空間主項</p>
+                </div>
+              )}
+
+              {items.map((item) => {
+                const calc = totals.lineResults[item.id];
+                const isDragTarget = dragOverId === item.id;
+                const switchUnits = getSwitchableUnits(item);
+
+                return (
+                  <div
+                    key={item.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData("application/x-quote-line", item.id);
+                      e.dataTransfer.effectAllowed = "move";
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setDragOverId(item.id);
+                    }}
+                    onDragLeave={() => setDragOverId((cur) => (cur === item.id ? null : cur))}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setDragOverId(null);
+                      setDragOverCanvas(false);
+                      const catJson = e.dataTransfer.getData("application/x-quote-catalog");
+                      if (catJson) {
+                        try {
+                          insertCatalogItem(JSON.parse(catJson) as QuoteCatalogItem, item.id);
+                        } catch {
+                          // ignore
+                        }
+                        return;
+                      }
+                      const draggedLineId = e.dataTransfer.getData("application/x-quote-line");
+                      if (draggedLineId) {
+                        moveItem(draggedLineId, item.id);
+                      }
+                    }}
+                    className={`rounded-lg border px-2.5 py-2 transition ${
+                      isDragTarget ? "border-blue-500 ring-2 ring-blue-200" : ""
+                    } ${
+                      item.kind === "GROUP"
+                        ? "border-blue-200 bg-blue-50/70"
+                        : item.kind === "SUBGROUP"
+                        ? "border-amber-200 bg-amber-50/60 ml-4"
+                        : "border-slate-200 bg-white ml-6 hover:border-slate-300"
+                    }`}
+                  >
+                    {item.kind === "GROUP" ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-slate-400" />
+                        <span className="rounded bg-blue-600 px-1.5 py-0.5 text-xs font-extrabold text-white">
+                          {calc?.displayCode || item.groupCode || "A"}
+                        </span>
+                        <input
+                          type="text"
+                          value={item.name}
+                          onChange={(e) => updateItem(item.id, { name: e.target.value })}
+                          className="h-7 min-w-[140px] flex-1 rounded border border-blue-200 bg-white px-2 text-xs font-bold text-slate-900"
+                          placeholder="空間名稱（如：主臥衣櫃）"
+                        />
+                        <label className="flex items-center gap-1 text-[11px] text-slate-600">
+                          數量
+                          <input
+                            type="number"
+                            min={1}
+                            value={item.qty}
+                            onChange={(e) =>
+                              updateItem(item.id, { qty: Math.max(1, Number(e.target.value) || 1) })
+                            }
+                            className="h-7 w-14 rounded border border-blue-200 bg-white px-1.5 text-right text-xs font-bold"
+                          />
+                        </label>
+                        <input
+                          type="text"
+                          value={item.customUnit ?? "座"}
+                          onChange={(e) => updateItem(item.id, { customUnit: e.target.value })}
+                          className="h-7 w-12 rounded border border-blue-200 bg-white px-1 text-center text-xs"
+                          title="單位"
+                        />
+                        <div className="ml-auto text-right">
+                          <div className="text-xs font-extrabold text-blue-800">
+                            ${fmtInt(calc?.subtotal || 0)}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            材積 {calc?.volumeTotal || 0}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeItem(item.id)}
+                          className="rounded p-1 text-red-500 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ) : item.kind === "SUBGROUP" ? (
+                      <div className="flex items-center gap-2">
+                        <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-slate-400" />
+                        <span className="font-bold text-amber-700">*</span>
+                        <input
+                          type="text"
+                          value={item.name}
+                          onChange={(e) => updateItem(item.id, { name: e.target.value })}
+                          className="h-7 flex-1 rounded border border-amber-200 bg-white px-2 text-xs font-semibold text-slate-800"
+                          placeholder="分組說明文字"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removeItem(item.id)}
+                          className="rounded p-1 text-red-500 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-slate-400" />
+                          <input
+                            type="text"
+                            value={item.name}
+                            onChange={(e) => updateItem(item.id, { name: e.target.value })}
+                            className="h-7 min-w-[140px] flex-1 rounded border border-slate-200 px-2 text-xs font-bold text-slate-800"
+                          />
+                          {item.pricingKind !== "COUNT" && (
+                            <>
+                              <label className="flex items-center gap-0.5 text-[10px] text-slate-500">
+                                W
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={item.widthMm ?? ""}
+                                  onChange={(e) =>
+                                    updateItem(item.id, {
+                                      widthMm: e.target.value === "" ? null : Number(e.target.value),
+                                    })
+                                  }
+                                  className="h-7 w-16 rounded border border-slate-200 px-1 text-right text-xs"
+                                  placeholder="mm"
+                                />
+                              </label>
+                              <label className="flex items-center gap-0.5 text-[10px] text-slate-500">
+                                H
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={item.heightMm ?? ""}
+                                  onChange={(e) =>
+                                    updateItem(item.id, {
+                                      heightMm: e.target.value === "" ? null : Number(e.target.value),
+                                    })
+                                  }
+                                  className="h-7 w-16 rounded border border-slate-200 px-1 text-right text-xs"
+                                  placeholder="mm"
+                                />
+                              </label>
+                              {item.pricingKind === "CABINET_LENGTH" && (
+                                <label className="flex items-center gap-0.5 text-[10px] text-slate-500">
+                                  D
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={item.depthMm ?? ""}
+                                    onChange={(e) =>
+                                      updateItem(item.id, {
+                                        depthMm: e.target.value === "" ? null : Number(e.target.value),
+                                      })
+                                    }
+                                    className="h-7 w-14 rounded border border-slate-200 px-1 text-right text-xs"
+                                    placeholder="mm"
+                                  />
+                                </label>
+                              )}
+                            </>
+                          )}
+                          <label className="flex items-center gap-0.5 text-[10px] text-slate-500">
+                            數量
+                            <input
+                              type="number"
+                              min={0}
+                              step="any"
+                              value={item.qty}
+                              onChange={(e) =>
+                                updateItem(item.id, { qty: Math.max(0, Number(e.target.value) || 0) })
+                              }
+                              className="h-7 w-12 rounded border border-slate-200 px-1 text-right text-xs font-semibold"
+                            />
+                          </label>
+                          {switchUnits.length > 1 ? (
+                            <select
+                              value={item.unit}
+                              onChange={(e) => updateItem(item.id, { unit: e.target.value })}
+                              className="h-7 rounded border border-blue-200 bg-blue-50 px-1 text-xs font-bold text-blue-700"
+                              title="切換計價顯示單位"
+                            >
+                              {switchUnits.map((u) => (
+                                <option key={u} value={u}>
+                                  {u}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="inline-flex h-7 items-center rounded bg-slate-100 px-1.5 text-[11px] text-slate-600">
+                              {item.unit}
+                            </span>
+                          )}
+                          <label className="flex items-center gap-0.5 text-[10px] text-slate-500">
+                            折
+                            <input
+                              type="number"
+                              min={0}
+                              max={2}
+                              step="0.01"
+                              value={item.discount}
+                              onChange={(e) =>
+                                updateItem(item.id, { discount: Number(e.target.value) || 0 })
+                              }
+                              className="h-7 w-12 rounded border border-slate-200 px-1 text-right text-xs"
+                            />
+                          </label>
+                          {item.catalogItemId == null ? (
+                            <label className="flex items-center gap-0.5 text-[10px] text-slate-500">
+                              牌價
+                              <input
+                                type="number"
+                                min={0}
+                                value={item.listPrice}
+                                onChange={(e) =>
+                                  updateItem(item.id, { listPrice: Number(e.target.value) || 0 })
+                                }
+                                className="h-7 w-20 rounded border border-slate-200 px-1 text-right text-xs"
+                              />
+                            </label>
+                          ) : (
+                            <span className="text-[11px] text-slate-500 whitespace-nowrap">
+                              牌 ${fmtNum(item.listPrice)}/{item.baseUnit}
+                            </span>
+                          )}
+                          <div className="ml-auto flex items-center gap-2">
+                            <div className="text-right">
+                              <div className="text-xs font-extrabold text-slate-900">
+                                ${fmtInt(calc?.subtotal || 0)}
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                {fmtNum(calc?.displayQty || 0)} {calc?.displayUnit}
+                                {calc && calc.volumeTotal > 0 ? ` ・ 材積${calc.volumeTotal}` : ""}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => removeItem(item.id)}
+                              className="rounded p-1 text-red-500 hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {(calc?.minQtyApplied || calc?.rangeWarning || item.note) && (
+                          <div className="flex flex-wrap items-center gap-2 pl-6 text-[10px]">
+                            {calc?.minQtyApplied && (
+                              <span className="rounded bg-red-50 px-1.5 py-0.5 font-bold text-red-600">
+                                未達最小量，已自動補齊計算
+                              </span>
+                            )}
+                            {calc?.rangeWarning && (
+                              <span className="rounded bg-amber-50 px-1.5 py-0.5 font-bold text-amber-700">
+                                {calc.rangeWarning}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* 金額總計與回寫區 */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-3">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
+                <div>
+                  <span className="text-slate-500">估算總材積：</span>
+                  <span className="font-bold text-slate-800">{totals.volumeTotal}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500">品項小計：</span>
+                  <span className="font-bold text-slate-800">${fmtInt(totals.itemsSubtotal)}</span>
+                </div>
+                {includeFreight && (
+                  <div>
+                    <span className="text-slate-500">運費：</span>
+                    <span className="font-bold text-sky-700">${fmtInt(totals.freightAmount)}</span>
+                  </div>
+                )}
+                <div>
+                  <span className="text-slate-500">未稅合計：</span>
+                  <span className="font-bold text-slate-900">${fmtInt(totals.subtotal)}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500">稅金(5%)：</span>
+                  <span className="font-bold text-slate-800">${fmtInt(totals.taxAmount)}</span>
+                </div>
+                <div className="text-sm">
+                  <span className="font-bold text-slate-600">含稅總計：</span>
+                  <span className="font-black text-blue-700">NT$ {fmtInt(totals.totalAmount)}</span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={applyAmountType}
+                  onChange={(e) => setApplyAmountType(e.target.value as "SUBTOTAL" | "TOTAL")}
+                  className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs"
+                >
+                  <option value="TOTAL">套用含稅總計</option>
+                  <option value="SUBTOTAL">套用未稅合計</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => handleSave({ applyToProject: true })}
+                  className="flex h-8 items-center gap-1 rounded-md bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" /> 儲存並套用至案場報價
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 備註條款折疊區 */}
+          <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+            <button
+              type="button"
+              onClick={() => setTermsExpanded((prev) => !prev)}
+              className="flex w-full items-center justify-between px-4 py-2.5 text-left"
+            >
+              <div className="text-xs">
+                <span className="font-extrabold text-slate-800">備註條款設定</span>
+                <span className="ml-2 text-slate-500">
+                  已勾選 {terms.filter((t) => t.checked).length} / {terms.length} 條（僅影響本張估價單）
+                </span>
+              </div>
+              {termsExpanded ? (
+                <ChevronDown className="h-4 w-4 text-slate-400" />
+              ) : (
+                <ChevronRight className="h-4 w-4 text-slate-400" />
+              )}
+            </button>
+            {termsExpanded && (
+              <div className="space-y-2 border-t border-slate-100 p-4">
+                {terms.map((term, idx) => (
+                  <div key={term.id} className="flex items-start gap-2">
+                    <input
+                      type="checkbox"
+                      checked={term.checked}
+                      onChange={(e) =>
+                        setTerms((prev) =>
+                          prev.map((t) =>
+                            t.id === term.id ? { ...t, checked: e.target.checked } : t,
+                          ),
+                        )
+                      }
+                      className="mt-1.5 h-3.5 w-3.5 accent-blue-600"
+                    />
+                    <span className="mt-1 w-5 text-right text-xs font-bold text-slate-500">
+                      {idx + 1}.
+                    </span>
+                    <input
+                      type="text"
+                      value={term.text}
+                      onChange={(e) =>
+                        setTerms((prev) =>
+                          prev.map((t) => (t.id === term.id ? { ...t, text: e.target.value } : t)),
+                        )
+                      }
+                      className="h-8 flex-1 rounded border border-slate-200 px-2 text-xs text-slate-800"
+                    />
+                  </div>
+                ))}
+                <div className="pt-2">
+                  <label className="mb-1 block text-xs font-bold text-slate-700">補充說明（選填）</label>
+                  <textarea
+                    rows={2}
+                    value={customNotes}
+                    onChange={(e) => setCustomNotes(e.target.value)}
+                    placeholder="可填入本案場專屬備註..."
+                    className="w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* 正式列印／PDF 預覽彈窗 */}
+      {showPrintPreview && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 p-4 print:static print:overflow-visible print:bg-white print:p-0">
+          <div className="mx-auto mb-3 flex max-w-[210mm] flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-4 py-2.5 shadow no-print">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-extrabold text-slate-800">正式估價單預覽：</span>
+              <button
+                type="button"
+                onClick={() => setPrintMode("DETAIL")}
+                className={`rounded px-2.5 py-1 text-xs font-bold ${
+                  printMode === "DETAIL"
+                    ? "bg-blue-600 text-white"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                }`}
+              >
+                展開所有櫃體尺寸明細
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrintMode("SUMMARY")}
+                className={`rounded px-2.5 py-1 text-xs font-bold ${
+                  printMode === "SUMMARY"
+                    ? "bg-blue-600 text-white"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                }`}
+              >
+                僅顯示空間主項總價
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="flex h-8 items-center gap-1 rounded-md bg-blue-600 px-3 text-xs font-bold text-white hover:bg-blue-700"
+              >
+                <Printer className="h-3.5 w-3.5" /> 列印 / 另存 PDF
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPrintPreview(false)}
+                className="flex h-8 items-center gap-1 rounded-md border border-slate-300 px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+              >
+                <X className="h-3.5 w-3.5" /> 關閉
+              </button>
+            </div>
+          </div>
+
+          <QuotePrintView
+            header={catalog.header}
+            quoteDate={quoteDate}
+            designCompany={designCompany}
+            contactName={contactName}
+            contactPhone={contactPhone}
+            projectName={projectName}
+            siteAddress={siteAddress}
+            handlerName={handlerName}
+            handlerPhone={handlerPhone}
+            versionLabel={versionLabel}
+            includeFreight={includeFreight}
+            items={items}
+            totals={totals}
+            terms={terms}
+            customNotes={customNotes}
+            printMode={printMode}
+          />
+        </div>
+      )}
+
+      {/* 主管以上價格表維護彈窗 */}
+      {showCatalogManager && (
+        <QuoteCatalogManagerModal
+          isOpen={showCatalogManager}
+          onClose={() => setShowCatalogManager(false)}
+          catalog={catalog}
+          onSaved={(next) => {
+            setCatalog(next);
+            showToast("已更新價格表與標準條款設定", "success");
+          }}
+        />
+      )}
+    </div>
+  );
+}

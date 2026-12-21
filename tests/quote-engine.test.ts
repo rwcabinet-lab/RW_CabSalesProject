@@ -1,0 +1,115 @@
+import { describe, expect, it } from "vitest";
+import {
+  calculateQuotation,
+  createQuoteItemFromCatalog,
+  getFreightMultiplier,
+  matchFreightRate,
+} from "@/lib/quote-engine";
+import {
+  DEFAULT_QUOTE_CATALOG_ITEMS,
+  DEFAULT_QUOTE_FREIGHT_RATES,
+  DEFAULT_QUOTE_TERMS,
+} from "@/lib/quote-default-data";
+import { canManageQuoteCatalog } from "@/lib/services/quote-service";
+
+describe("連工帶料估價單核心試算引擎", () => {
+  it("初始匯入品項、運費與條款完整且包含正確修正", () => {
+    expect(DEFAULT_QUOTE_CATALOG_ITEMS.length).toBe(188);
+    expect(DEFAULT_QUOTE_FREIGHT_RATES.length).toBe(20);
+    expect(DEFAULT_QUOTE_TERMS.length).toBe(11);
+
+    const wardrobe = DEFAULT_QUOTE_CATALOG_ITEMS.find((i) => i.name === "開放衣櫃");
+    expect(wardrobe).toBeDefined();
+    expect(wardrobe?.baseUnit).toBe("尺");
+    expect(wardrobe?.listPrice).toBe(4000);
+    expect(wardrobe?.allowedUnits).toEqual(["尺", "cm", "mm"]);
+
+    const wall50 = DEFAULT_QUOTE_CATALOG_ITEMS.find((i) => i.name === "壁板_50mm");
+    expect(wall50?.listPrice).toBe(500);
+
+    const taitung = DEFAULT_QUOTE_FREIGHT_RATES.find((r) => r.city === "台東");
+    expect(taitung?.costPrice).toBe(9500);
+    expect(taitung?.quotePrice).toBe(14250);
+
+    // 鋁條燈三筆重複品名須有各自規格區隔
+    const strips = DEFAULT_QUOTE_CATALOG_ITEMS.filter((i) => i.name === "鋁條燈");
+    expect(strips.length).toBe(3);
+    expect(new Set(strips.map((s) => s.specLabel)).size).toBe(3);
+  });
+
+  it("櫃體以每尺牌價計算，切換 尺 / cm / mm 金額完全一致無尾差", () => {
+    const wardrobe = DEFAULT_QUOTE_CATALOG_ITEMS.find((i) => i.name === "開放衣櫃")!;
+    const baseItem = createQuoteItemFromCatalog(wardrobe, 0.8, "w1");
+    baseItem.widthMm = 3600; // 12 尺
+    baseItem.heightMm = 2400;
+    baseItem.depthMm = 600;
+    baseItem.qty = 2;
+
+    const rChi = calculateQuotation({
+      items: [{ ...baseItem, unit: "尺" }],
+      includeFreight: false,
+      siteAddress: "",
+      freightRates: DEFAULT_QUOTE_FREIGHT_RATES,
+    });
+    const rCm = calculateQuotation({
+      items: [{ ...baseItem, unit: "cm" }],
+      includeFreight: false,
+      siteAddress: "",
+      freightRates: DEFAULT_QUOTE_FREIGHT_RATES,
+    });
+    const rMm = calculateQuotation({
+      items: [{ ...baseItem, unit: "mm" }],
+      includeFreight: false,
+      siteAddress: "",
+      freightRates: DEFAULT_QUOTE_FREIGHT_RATES,
+    });
+
+    // 12尺 * 4000 * 0.8 * 2座 = 76,800
+    expect(rChi.itemsSubtotal).toBe(76800);
+    expect(rCm.itemsSubtotal).toBe(76800);
+    expect(rMm.itemsSubtotal).toBe(76800);
+
+    expect(rChi.lineResults.w1.billingQty).toBe(12);
+    expect(rCm.lineResults.w1.billingQty).toBe(360);
+    expect(rMm.lineResults.w1.billingQty).toBe(3600);
+    expect(rChi.taxAmount).toBe(3840);
+    expect(rChi.totalAmount).toBe(80640);
+  });
+
+  it("未達最小寬度時自動補齊並標示 minQtyApplied", () => {
+    const wardrobe = DEFAULT_QUOTE_CATALOG_ITEMS.find((i) => i.name === "開放衣櫃")!;
+    const item = createQuoteItemFromCatalog(wardrobe, 1, "w-min");
+    item.widthMm = 200; // 小於 1 尺 (300mm)
+    item.qty = 1;
+
+    const res = calculateQuotation({
+      items: [item],
+      includeFreight: false,
+      siteAddress: "",
+      freightRates: DEFAULT_QUOTE_FREIGHT_RATES,
+    });
+    expect(res.lineResults["w-min"].minQtyApplied).toBe(true);
+    expect(res.lineResults["w-min"].billingQty).toBe(1);
+    expect(res.itemsSubtotal).toBe(4000);
+  });
+
+  it("運費優先比對細項區域，並依材積套用加成", () => {
+    expect(matchFreightRate("屏東縣恆春鎮", DEFAULT_QUOTE_FREIGHT_RATES)?.district).toBe("恆春");
+    expect(matchFreightRate("屏東縣屏東市", DEFAULT_QUOTE_FREIGHT_RATES)?.city).toBe("屏東");
+    expect(matchFreightRate("台南市新營區", DEFAULT_QUOTE_FREIGHT_RATES)?.district).toBe("新營");
+    expect(matchFreightRate("台南市仁德區", DEFAULT_QUOTE_FREIGHT_RATES)?.city).toBe("台南");
+
+    expect(getFreightMultiplier(500)).toBe(1);
+    expect(getFreightMultiplier(1150)).toBe(1.5);
+    expect(getFreightMultiplier(1400)).toBe(2);
+  });
+
+  it("主管以上角色才可編輯維護價格表", () => {
+    expect(canManageQuoteCatalog("ADMIN")).toBe(true);
+    expect(canManageQuoteCatalog("LEVEL_MANAGER")).toBe(true);
+    expect(canManageQuoteCatalog("SALES_MANAGER")).toBe(true);
+    expect(canManageQuoteCatalog("SALES")).toBe(false);
+    expect(canManageQuoteCatalog("ASSISTANT")).toBe(false);
+    expect(canManageQuoteCatalog("SITE_ENGINEER")).toBe(false);
+  });
+});
