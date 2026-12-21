@@ -10,7 +10,10 @@ import {
   DEFAULT_QUOTE_FREIGHT_RATES,
   DEFAULT_QUOTE_TERMS,
 } from "@/lib/quote-default-data";
-import { canManageQuoteCatalog } from "@/lib/services/quote-service";
+import {
+  canManageQuoteCatalog,
+  sanitizeFreightRatesForRole,
+} from "@/lib/services/quote-service";
 
 describe("連工帶料估價單核心試算引擎", () => {
   it("初始匯入品項、運費與條款完整且包含正確修正", () => {
@@ -170,12 +173,19 @@ describe("連工帶料估價單核心試算引擎", () => {
     expect(res.itemsSubtotal).toBe(40000);
   });
 
-  it("主管以上角色才可編輯維護價格表", () => {
+  it("主管以上角色才可編輯維護價格表，且非主管隱藏運費成本金額", () => {
     expect(canManageQuoteCatalog("ADMIN")).toBe(true);
     expect(canManageQuoteCatalog("LEVEL_MANAGER")).toBe(true);
     expect(canManageQuoteCatalog("SALES_MANAGER")).toBe(true);
     expect(canManageQuoteCatalog("SALES")).toBe(false);
     expect(canManageQuoteCatalog("ASSISTANT")).toBe(false);
     expect(canManageQuoteCatalog("SITE_ENGINEER")).toBe(false);
+
+    const sampleRates = DEFAULT_QUOTE_FREIGHT_RATES.slice(0, 2);
+    const forManager = sanitizeFreightRatesForRole(sampleRates, "SALES_MANAGER");
+    const forSales = sanitizeFreightRatesForRole(sampleRates, "SALES");
+    expect(forManager[0].costPrice).toBeGreaterThan(0);
+    expect(forSales[0].costPrice).toBe(0);
+    expect(forSales[0].quotePrice).toBe(sampleRates[0].quotePrice);
   });
 });

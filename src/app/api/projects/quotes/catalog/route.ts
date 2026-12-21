@@ -13,6 +13,8 @@ import type {
   QuoteTermTemplate,
 } from "@/lib/quote-types";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(req: NextRequest) {
   try {
     const user = await getUserFromRequest(req);

@@ -107,6 +107,7 @@ model Project {
   tasks            SalesTask[]
   parent           Project?           @relation("ProjectPhases", fields: [parentId], references: [id], onDelete: Cascade)
   phases           Project[]          @relation("ProjectPhases")
+  quotations       Quotation[]
 
   @@index([currentStage, isDelayed])
   @@index([expectedDate])
@@ -251,4 +252,131 @@ enum TaskPriority {
   HIGH
   MEDIUM
   LOW
+}
+
+// =======================================================
+// 連工帶料估價單專用資料表（不與 app_configs 雜項設定混放）
+// =======================================================
+
+model QuoteCatalogItem {
+  id            String   @id
+  category      String
+  name          String
+  specLabel     String   @default("") @map("spec_label")
+  heightRange   String?  @map("height_range")
+  depthRange    String?  @map("depth_range")
+  minQty        Decimal  @default(1) @map("min_qty") @db.Decimal(10, 2)
+  baseUnit      String   @map("base_unit")
+  allowedUnits  String[] @default([]) @map("allowed_units")
+  pricingKind   String   @default("COUNT") @map("pricing_kind")
+  listPrice     Decimal  @default(0) @map("list_price") @db.Decimal(12, 2)
+  excludeVolume Boolean  @default(false) @map("exclude_volume")
+  note          String?
+  active        Boolean  @default(true)
+  sortOrder     Int      @default(0) @map("sort_order")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@index([category])
+  @@index([active, sortOrder])
+  @@map("quote_catalog_items")
+}
+
+model QuoteFreightRate {
+  id          String   @id
+  vehicleType String   @default("3.5噸") @map("vehicle_type")
+  city        String   @default("")
+  district    String   @default("")
+  costPrice   Decimal  @default(0) @map("cost_price") @db.Decimal(12, 2)
+  quotePrice  Decimal  @default(0) @map("quote_price") @db.Decimal(12, 2)
+  sortOrder   Int      @default(0) @map("sort_order")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@index([sortOrder])
+  @@map("quote_freight_rates")
+}
+
+model QuoteTermTemplate {
+  id             String   @id
+  text           String   @db.Text
+  defaultChecked Boolean  @default(true) @map("default_checked")
+  sortOrder      Int      @default(0) @map("sort_order")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([sortOrder])
+  @@map("quote_term_templates")
+}
+
+model Quotation {
+  id                    String          @id
+  projectId             String          @map("project_id")
+  versionNumber         Int             @map("version_number")
+  label                 String
+  status                String          @default("DRAFT")
+  quoteDate             String          @map("quote_date")
+  designCompany         String          @default("") @map("design_company")
+  contactName           String          @default("") @map("contact_name")
+  contactPhone          String          @default("") @map("contact_phone")
+  projectName           String          @default("") @map("project_name")
+  siteAddress           String          @default("") @map("site_address")
+  handlerName           String          @default("") @map("handler_name")
+  handlerPhone          String          @default("") @map("handler_phone")
+  defaultDiscount       Decimal         @default(1.00) @map("default_discount") @db.Decimal(5, 2)
+  includeFreight        Boolean         @default(true) @map("include_freight")
+  freightManualOverride Decimal?        @map("freight_manual_override") @db.Decimal(12, 2)
+  termsJson             String          @default("[]") @map("terms_json") @db.Text
+  customNotes           String          @default("") @map("custom_notes") @db.Text
+  itemsSubtotal         Decimal         @default(0) @map("items_subtotal") @db.Decimal(12, 2)
+  freightAmount         Decimal         @default(0) @map("freight_amount") @db.Decimal(12, 2)
+  subtotal              Decimal         @default(0) @db.Decimal(12, 2)
+  taxAmount             Decimal         @default(0) @map("tax_amount") @db.Decimal(12, 2)
+  totalAmount           Decimal         @default(0) @map("total_amount") @db.Decimal(12, 2)
+  volumeTotal           Decimal         @default(0) @map("volume_total") @db.Decimal(12, 2)
+  createdById           String          @map("created_by_id")
+  createdByName         String          @map("created_by_name")
+  createdAt             DateTime        @default(now()) @map("created_at")
+  updatedAt             DateTime        @updatedAt @map("updated_at")
+  project               Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  items                 QuotationItem[]
+
+  @@unique([projectId, versionNumber])
+  @@index([projectId, versionNumber(sort: Desc)])
+  @@map("quotations")
+}
+
+model QuotationItem {
+  id                 String    @id
+  quotationId        String    @map("quotation_id")
+  sortOrder          Int       @default(0) @map("sort_order")
+  kind               String    @default("ITEM")
+  groupCode          String?   @map("group_code")
+  catalogItemId      String?   @map("catalog_item_id")
+  category           String?
+  name               String
+  specLabel          String?   @map("spec_label")
+  widthMm            Decimal?  @map("width_mm") @db.Decimal(10, 2)
+  heightMm           Decimal?  @map("height_mm") @db.Decimal(10, 2)
+  depthMm            Decimal?  @map("depth_mm") @db.Decimal(10, 2)
+  qty                Decimal   @default(1) @db.Decimal(10, 2)
+  unit               String    @default("")
+  baseUnit           String    @default("") @map("base_unit")
+  allowedUnits       String[]  @default([]) @map("allowed_units")
+  pricingKind        String    @default("COUNT") @map("pricing_kind")
+  listPrice          Decimal   @default(0) @map("list_price") @db.Decimal(12, 2)
+  discount           Decimal   @default(1.00) @db.Decimal(5, 2)
+  minQty             Decimal   @default(1) @map("min_qty") @db.Decimal(10, 2)
+  excludeVolume      Boolean   @default(false) @map("exclude_volume")
+  horizontalDividers Int       @default(0) @map("horizontal_dividers")
+  verticalDividers   Int       @default(0) @map("vertical_dividers")
+  customUnit         String?   @map("custom_unit")
+  note               String?
+  subtotal           Decimal   @default(0) @map("subtotal") @db.Decimal(12, 2)
+  volumeTotal        Decimal   @default(0) @map("volume_total") @db.Decimal(12, 2)
+  quotation          Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+
+  @@index([quotationId, sortOrder])
+  @@index([catalogItemId])
+  @@map("quotation_items")
 }
