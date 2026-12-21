@@ -104,6 +104,72 @@ describe("連工帶料估價單核心試算引擎", () => {
     expect(getFreightMultiplier(1400)).toBe(2);
   });
 
+  it("分組副項可統計所屬細項金額與材積，且不影響空間主項重複加總", () => {
+    const wardrobe = DEFAULT_QUOTE_CATALOG_ITEMS.find((i) => i.name === "開放衣櫃")!;
+    const itemA = createQuoteItemFromCatalog(wardrobe, 1, "i1");
+    itemA.widthMm = 900; // 3 尺 * 4000 = 12,000
+    itemA.qty = 1;
+    const itemB = createQuoteItemFromCatalog(wardrobe, 1, "i2");
+    itemB.widthMm = 600; // 2 尺 * 4000 = 8,000
+    itemB.qty = 1;
+
+    const res = calculateQuotation({
+      items: [
+        {
+          id: "g1",
+          kind: "GROUP",
+          groupCode: "A",
+          name: "主臥",
+          qty: 2,
+          unit: "座",
+          baseUnit: "座",
+          allowedUnits: ["座"],
+          pricingKind: "COUNT",
+          listPrice: 0,
+          discount: 1,
+          minQty: 1,
+        },
+        {
+          id: "s1",
+          kind: "SUBGROUP",
+          name: "衣櫃區",
+          qty: 0,
+          unit: "",
+          baseUnit: "",
+          allowedUnits: [],
+          pricingKind: "COUNT",
+          listPrice: 0,
+          discount: 1,
+          minQty: 0,
+        },
+        itemA,
+        {
+          id: "s2",
+          kind: "SUBGROUP",
+          name: "更衣區",
+          qty: 0,
+          unit: "",
+          baseUnit: "",
+          allowedUnits: [],
+          pricingKind: "COUNT",
+          listPrice: 0,
+          discount: 1,
+          minQty: 0,
+        },
+        itemB,
+      ],
+      includeFreight: false,
+      siteAddress: "",
+      freightRates: DEFAULT_QUOTE_FREIGHT_RATES,
+    });
+
+    expect(res.lineResults.s1.subtotal).toBe(12000);
+    expect(res.lineResults.s2.subtotal).toBe(8000);
+    expect(res.lineResults.g1.displayUnitPrice).toBe(20000);
+    expect(res.lineResults.g1.subtotal).toBe(40000);
+    expect(res.itemsSubtotal).toBe(40000);
+  });
+
   it("主管以上角色才可編輯維護價格表", () => {
     expect(canManageQuoteCatalog("ADMIN")).toBe(true);
     expect(canManageQuoteCatalog("LEVEL_MANAGER")).toBe(true);

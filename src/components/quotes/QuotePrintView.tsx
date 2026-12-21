@@ -163,13 +163,18 @@ export function QuotePrintView({
                 return (
                   <tr key={item.id} className="bg-amber-50/50 font-semibold text-slate-800 print:bg-slate-50">
                     <td className="border border-slate-300 px-1.5 py-1 text-center">{idx + 1}</td>
-                    <td colSpan={6} className="border border-slate-300 px-2 py-1 pl-5">
+                    <td className="border border-slate-300 px-2 py-1 pl-5">
                       * {calc.displayName}
-                      {item.note && <span className="ml-2 font-normal text-slate-500">{item.note}</span>}
                     </td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right">1</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-center">式</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right">{fmtInt(calc.displayUnitPrice)}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 text-right">{fmtInt(calc.subtotal)}</td>
+                    <td className="border border-slate-300 px-1.5 py-1 font-normal text-slate-500">{item.note || ""}</td>
                   </tr>
                 );
               }
+              const hideLeafPrice = printMode === "DETAIL_NO_PRICE";
               return (
                 <tr key={item.id}>
                   <td className="border border-slate-300 px-1.5 py-1 text-center text-slate-500">{idx + 1}</td>
@@ -178,8 +183,12 @@ export function QuotePrintView({
                   </td>
                   <td className="border border-slate-300 px-1.5 py-1 text-right">{fmtNum(calc.displayQty)}</td>
                   <td className="border border-slate-300 px-1.5 py-1 text-center">{calc.displayUnit}</td>
-                  <td className="border border-slate-300 px-1.5 py-1 text-right">{fmtNum(calc.displayUnitPrice)}</td>
-                  <td className="border border-slate-300 px-1.5 py-1 text-right">{fmtInt(calc.subtotal)}</td>
+                  <td className="border border-slate-300 px-1.5 py-1 text-right">
+                    {hideLeafPrice ? "" : fmtNum(calc.displayUnitPrice)}
+                  </td>
+                  <td className="border border-slate-300 px-1.5 py-1 text-right">
+                    {hideLeafPrice ? "" : fmtInt(calc.subtotal)}
+                  </td>
                   <td className="border border-slate-300 px-1.5 py-1 text-slate-600">{item.note || ""}</td>
                 </tr>
               );

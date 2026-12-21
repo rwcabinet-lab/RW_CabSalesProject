@@ -221,16 +221,48 @@ export function calculateQuotation(params: {
 
   const lineResults: Record<string, QuoteLineCalculated> = {};
   let currentGroup: QuoteLineItem | null = null;
+  let currentSubgroup: QuoteLineItem | null = null;
   let groupChildSubtotal = 0;
   let groupChildListTotal = 0;
   let groupChildVolume = 0;
+  let subChildSubtotal = 0;
+  let subChildListTotal = 0;
+  let subChildVolume = 0;
   let groupCounter = 0;
 
   let itemsSubtotal = 0;
   let itemsListTotal = 0;
   let totalVolume = 0;
 
+  const flushSubgroup = () => {
+    if (!currentSubgroup) return;
+    const sTotal = Math.round(subChildSubtotal);
+    const sListTotal = Math.round(subChildListTotal);
+    const sVol = round1(subChildVolume);
+    lineResults[currentSubgroup.id] = {
+      id: currentSubgroup.id,
+      displayCode: "*",
+      displayName: formatQuoteLineName(currentSubgroup),
+      billingQty: 1,
+      displayQty: 1,
+      displayUnit: "式",
+      displayUnitPrice: sTotal,
+      subtotal: sTotal,
+      listSubtotal: sListTotal,
+      minQtyApplied: false,
+      volumeTopBottom: 0,
+      volumeLeftRight: 0,
+      volumeBack: 0,
+      volumeTotal: sVol,
+    };
+    currentSubgroup = null;
+    subChildSubtotal = 0;
+    subChildListTotal = 0;
+    subChildVolume = 0;
+  };
+
   const flushGroup = () => {
+    flushSubgroup();
     if (!currentGroup) return;
     const gQty = Math.max(1, Number(currentGroup.qty) || 1);
     const gTotal = Math.round(groupChildSubtotal * gQty);
@@ -267,25 +299,16 @@ export function calculateQuotation(params: {
       groupCounter++;
       currentGroup = item;
     } else if (item.kind === "SUBGROUP") {
-      lineResults[item.id] = {
-        id: item.id,
-        displayCode: "*",
-        displayName: formatQuoteLineName(item),
-        billingQty: 0,
-        displayQty: 0,
-        displayUnit: "",
-        displayUnitPrice: 0,
-        subtotal: 0,
-        listSubtotal: 0,
-        minQtyApplied: false,
-        volumeTopBottom: 0,
-        volumeLeftRight: 0,
-        volumeBack: 0,
-        volumeTotal: 0,
-      };
+      flushSubgroup();
+      currentSubgroup = item;
     } else {
       const calc = calculateLeafItem(item, catalogMap);
       lineResults[item.id] = calc;
+      if (currentSubgroup) {
+        subChildSubtotal += calc.subtotal;
+        subChildListTotal += calc.listSubtotal;
+        subChildVolume += calc.volumeTotal;
+      }
       if (currentGroup) {
         groupChildSubtotal += calc.subtotal;
         groupChildListTotal += calc.listSubtotal;

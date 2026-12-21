@@ -2,7 +2,7 @@ export type QuotePricingKind = "CABINET_LENGTH" | "AREA_CAI" | "LENGTH_STEP" | "
 
 export type QuoteLineKind = "GROUP" | "SUBGROUP" | "ITEM";
 
-export type QuotePrintMode = "DETAIL" | "SUMMARY";
+export type QuotePrintMode = "DETAIL" | "DETAIL_NO_PRICE" | "SUMMARY";
 
 export interface QuoteCompanyHeader {
   companyName: string;

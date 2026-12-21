@@ -114,9 +114,51 @@ export default function ProjectQuotesPage() {
   const [showCatalogManager, setShowCatalogManager] = useState(false);
   const [applyAmountType, setApplyAmountType] = useState<"SUBTOTAL" | "TOTAL">("TOTAL");
 
-  // 拖曳狀態
+  // 拖曳狀態與折疊狀態
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [dragOverCanvas, setDragOverCanvas] = useState(false);
+  const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
+
+  const toggleCollapse = useCallback((id: string) => {
+    setCollapsedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  }, []);
+
+  // 計算哪些列因所屬空間主項或分組副項折疊而隱藏，以及每個群組底下的子項數
+  const { visibleQuoteItems, hiddenCountById } = useMemo(() => {
+    const visible: QuoteLineItem[] = [];
+    const hiddenCounts: Record<string, number> = {};
+    let curGroupId: string | null = null;
+    let curSubId: string | null = null;
+
+    for (const row of items) {
+      if (row.kind === "GROUP") {
+        curGroupId = row.id;
+        curSubId = null;
+        visible.push(row);
+        continue;
+      }
+      if (row.kind === "SUBGROUP") {
+        curSubId = row.id;
+        if (curGroupId && collapsedIds[curGroupId]) {
+          hiddenCounts[curGroupId] = (hiddenCounts[curGroupId] || 0) + 1;
+          continue;
+        }
+        visible.push(row);
+        continue;
+      }
+      if (curGroupId && collapsedIds[curGroupId]) {
+        hiddenCounts[curGroupId] = (hiddenCounts[curGroupId] || 0) + 1;
+        continue;
+      }
+      if (curSubId && collapsedIds[curSubId]) {
+        hiddenCounts[curSubId] = (hiddenCounts[curSubId] || 0) + 1;
+        continue;
+      }
+      visible.push(row);
+    }
+
+    return { visibleQuoteItems: visible, hiddenCountById: hiddenCounts };
+  }, [items, collapsedIds]);
 
   const loadVersionIntoEditor = useCallback(
     (v: QuotationVersion) => {
@@ -866,19 +908,36 @@ export default function ProjectQuotesPage() {
                 </div>
               )}
 
-              {items.map((item) => {
+              {visibleQuoteItems.map((item) => {
                 const calc = totals.lineResults[item.id];
                 const isDragTarget = dragOverId === item.id;
                 const switchUnits = getSwitchableUnits(item);
+                const isCollapsed = Boolean(collapsedIds[item.id]);
+                const hiddenCount = hiddenCountById[item.id] || 0;
+
+                const renderDragHandle = () => (
+                  <span
+                    draggable
+                    onDragStart={(e) => {
+                      e.stopPropagation();
+                      e.dataTransfer.setData("application/x-quote-line", item.id);
+                      e.dataTransfer.effectAllowed = "move";
+                      const rowEl = (e.currentTarget as HTMLElement).closest("[data-quote-row]");
+                      if (rowEl && e.dataTransfer.setDragImage) {
+                        e.dataTransfer.setDragImage(rowEl, 24, 16);
+                      }
+                    }}
+                    className="inline-flex h-6 w-5 shrink-0 cursor-grab items-center justify-center rounded text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 active:cursor-grabbing"
+                    title="按住此六點圖示拖曳調整順序"
+                  >
+                    <GripVertical className="h-4 w-4" />
+                  </span>
+                );
 
                 return (
                   <div
                     key={item.id}
-                    draggable
-                    onDragStart={(e) => {
-                      e.dataTransfer.setData("application/x-quote-line", item.id);
-                      e.dataTransfer.effectAllowed = "move";
-                    }}
+                    data-quote-row="true"
                     onDragOver={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -916,7 +975,19 @@ export default function ProjectQuotesPage() {
                   >
                     {item.kind === "GROUP" ? (
                       <div className="flex flex-wrap items-center gap-2">
-                        <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-slate-400" />
+                        {renderDragHandle()}
+                        <button
+                          type="button"
+                          onClick={() => toggleCollapse(item.id)}
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-blue-700 hover:bg-blue-100"
+                          title={isCollapsed ? "展開此空間主項" : "折疊此空間主項"}
+                        >
+                          {isCollapsed ? (
+                            <ChevronRight className="h-4 w-4" />
+                          ) : (
+                            <ChevronDown className="h-4 w-4" />
+                          )}
+                        </button>
                         <span className="rounded bg-blue-600 px-1.5 py-0.5 text-xs font-extrabold text-white">
                           {calc?.displayCode || item.groupCode || "A"}
                         </span>
@@ -927,6 +998,11 @@ export default function ProjectQuotesPage() {
                           className="h-7 min-w-[140px] flex-1 rounded border border-blue-200 bg-white px-2 text-xs font-bold text-slate-900"
                           placeholder="空間名稱（如：主臥衣櫃）"
                         />
+                        {isCollapsed && hiddenCount > 0 && (
+                          <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
+                            已折疊 {hiddenCount} 項
+                          </span>
+                        )}
                         <label className="flex items-center gap-1 text-[11px] text-slate-600">
                           數量
                           <input
@@ -963,16 +1039,41 @@ export default function ProjectQuotesPage() {
                         </button>
                       </div>
                     ) : item.kind === "SUBGROUP" ? (
-                      <div className="flex items-center gap-2">
-                        <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-slate-400" />
+                      <div className="flex flex-wrap items-center gap-2">
+                        {renderDragHandle()}
+                        <button
+                          type="button"
+                          onClick={() => toggleCollapse(item.id)}
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-amber-700 hover:bg-amber-100"
+                          title={isCollapsed ? "展開此分組副項" : "折疊此分組副項"}
+                        >
+                          {isCollapsed ? (
+                            <ChevronRight className="h-4 w-4" />
+                          ) : (
+                            <ChevronDown className="h-4 w-4" />
+                          )}
+                        </button>
                         <span className="font-bold text-amber-700">*</span>
                         <input
                           type="text"
                           value={item.name}
                           onChange={(e) => updateItem(item.id, { name: e.target.value })}
-                          className="h-7 flex-1 rounded border border-amber-200 bg-white px-2 text-xs font-semibold text-slate-800"
+                          className="h-7 min-w-[140px] flex-1 rounded border border-amber-200 bg-white px-2 text-xs font-semibold text-slate-800"
                           placeholder="分組說明文字"
                         />
+                        {isCollapsed && hiddenCount > 0 && (
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                            已折疊 {hiddenCount} 項
+                          </span>
+                        )}
+                        <div className="ml-auto text-right">
+                          <div className="text-xs font-extrabold text-amber-800">
+                            ${fmtInt(calc?.subtotal || 0)}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            材積 {calc?.volumeTotal || 0}
+                          </div>
+                        </div>
                         <button
                           type="button"
                           onClick={() => removeItem(item.id)}
@@ -984,7 +1085,7 @@ export default function ProjectQuotesPage() {
                     ) : (
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-slate-400" />
+                          {renderDragHandle()}
                           <input
                             type="text"
                             value={item.name}
@@ -1279,7 +1380,18 @@ export default function ProjectQuotesPage() {
                     : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }`}
               >
-                展開所有櫃體尺寸明細
+                展開所有明細
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrintMode("DETAIL_NO_PRICE")}
+                className={`rounded px-2.5 py-1 text-xs font-bold ${
+                  printMode === "DETAIL_NO_PRICE"
+                    ? "bg-blue-600 text-white"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                }`}
+              >
+                細項單價／小計空白
               </button>
               <button
                 type="button"
