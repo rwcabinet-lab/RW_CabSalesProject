@@ -1210,6 +1210,22 @@ export default function ProjectQuotesPage() {
                 </div>
               )}
 
+              {items.length > 0 && (
+                <div className="hidden md:grid md:grid-cols-[20px_minmax(130px,1fr)_64px_64px_60px_52px_58px_56px_84px_92px_28px] md:items-center md:gap-1.5 rounded-md bg-slate-100/90 px-[35px] py-1.5 text-[11px] font-bold text-slate-600">
+                  <span />
+                  <span>品名</span>
+                  <span className="text-center">W (mm)</span>
+                  <span className="text-center">H (mm)</span>
+                  <span className="text-center">D (mm)</span>
+                  <span className="text-center">數量</span>
+                  <span className="text-center">單位</span>
+                  <span className="text-center">折數</span>
+                  <span className="text-right">牌價</span>
+                  <span className="text-right">小計</span>
+                  <span />
+                </div>
+              )}
+
               {visibleQuoteItems.map((item) => {
                 const calc = totals.lineResults[item.id];
                 const isDragTarget = dragOverId === item.id;
@@ -1326,7 +1342,7 @@ export default function ProjectQuotesPage() {
                           className="h-7 w-12 rounded border border-blue-200 bg-white px-1 text-center text-xs"
                           title="單位"
                         />
-                        <div className="ml-auto text-right">
+                        <div className="ml-auto w-[92px] shrink-0 text-right tabular-nums">
                           <div className="text-xs font-extrabold text-blue-800">
                             ${fmtInt(calc?.subtotal || 0)}
                           </div>
@@ -1337,13 +1353,13 @@ export default function ProjectQuotesPage() {
                         <button
                           type="button"
                           onClick={() => removeItem(item.id)}
-                          className="rounded p-1 text-red-500 hover:bg-red-50"
+                          className="inline-flex h-7 w-[28px] shrink-0 items-center justify-center rounded p-1 text-red-500 hover:bg-red-50"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     ) : item.kind === "SUBGROUP" ? (
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {renderDragHandle()}
                         <button
                           type="button"
@@ -1370,7 +1386,7 @@ export default function ProjectQuotesPage() {
                             已折疊 {hiddenCount} 項
                           </span>
                         )}
-                        <div className="ml-auto text-right">
+                        <div className="ml-auto w-[92px] shrink-0 text-right tabular-nums">
                           <div className="text-xs font-extrabold text-amber-800">
                             ${fmtInt(calc?.subtotal || 0)}
                           </div>
@@ -1381,90 +1397,93 @@ export default function ProjectQuotesPage() {
                         <button
                           type="button"
                           onClick={() => removeItem(item.id)}
-                          className="rounded p-1 text-red-500 hover:bg-red-50"
+                          className="inline-flex h-7 w-[28px] shrink-0 items-center justify-center rounded p-1 text-red-500 hover:bg-red-50"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     ) : (
                       <div className="space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5 md:grid md:grid-cols-[20px_minmax(130px,1fr)_64px_64px_60px_52px_58px_56px_84px_92px_28px] md:items-center md:gap-1.5">
                           {renderDragHandle()}
                           <input
                             type="text"
                             value={item.name}
                             onChange={(e) => updateItem(item.id, { name: e.target.value })}
-                            className="h-7 min-w-[140px] flex-1 rounded border border-slate-200 px-2 text-xs font-bold text-slate-800"
+                            className="h-7 min-w-[130px] w-full rounded border border-slate-200 bg-white px-2 text-xs font-bold text-slate-800"
                           />
-                          {item.pricingKind !== "COUNT" && (
-                            <>
-                              <label className="flex items-center gap-0.5 text-[10px] text-slate-500">
-                                W
-                                <input
-                                  type="number"
-                                  min={0}
-                                  value={item.widthMm ?? ""}
-                                  onChange={(e) =>
-                                    updateItem(item.id, {
-                                      widthMm: e.target.value === "" ? null : Number(e.target.value),
-                                    })
-                                  }
-                                  className="h-7 w-16 rounded border border-slate-200 px-1 text-right text-xs"
-                                  placeholder="mm"
-                                />
-                              </label>
-                              <label className="flex items-center gap-0.5 text-[10px] text-slate-500">
-                                H
-                                <input
-                                  type="number"
-                                  min={0}
-                                  value={item.heightMm ?? ""}
-                                  onChange={(e) =>
-                                    updateItem(item.id, {
-                                      heightMm: e.target.value === "" ? null : Number(e.target.value),
-                                    })
-                                  }
-                                  className="h-7 w-16 rounded border border-slate-200 px-1 text-right text-xs"
-                                  placeholder="mm"
-                                />
-                              </label>
-                              {item.pricingKind === "CABINET_LENGTH" && (
-                                <label className="flex items-center gap-0.5 text-[10px] text-slate-500">
-                                  D
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    value={item.depthMm ?? ""}
-                                    onChange={(e) =>
-                                      updateItem(item.id, {
-                                        depthMm: e.target.value === "" ? null : Number(e.target.value),
-                                      })
-                                    }
-                                    className="h-7 w-14 rounded border border-slate-200 px-1 text-right text-xs"
-                                    placeholder="mm"
-                                  />
-                                </label>
-                              )}
-                            </>
-                          )}
-                          <label className="flex items-center gap-0.5 text-[10px] text-slate-500">
-                            數量
+                          {/* W (mm) */}
+                          {item.pricingKind !== "COUNT" ? (
                             <input
                               type="number"
                               min={0}
-                              step="any"
-                              value={item.qty}
+                              value={item.widthMm ?? ""}
                               onChange={(e) =>
-                                updateItem(item.id, { qty: Math.max(0, Number(e.target.value) || 0) })
+                                updateItem(item.id, {
+                                  widthMm: e.target.value === "" ? null : Number(e.target.value),
+                                })
                               }
-                              className="h-7 w-12 rounded border border-slate-200 px-1 text-right text-xs font-semibold"
+                              className="h-7 w-16 md:w-full rounded border border-slate-200 bg-white px-1 text-right text-xs tabular-nums"
+                              placeholder="W"
+                              title="寬度 W (mm)"
                             />
-                          </label>
+                          ) : (
+                            <span className="hidden md:inline-block text-center text-[11px] text-slate-300">—</span>
+                          )}
+                          {/* H (mm) */}
+                          {item.pricingKind === "CABINET_LENGTH" || item.pricingKind === "AREA_CAI" ? (
+                            <input
+                              type="number"
+                              min={0}
+                              value={item.heightMm ?? ""}
+                              onChange={(e) =>
+                                updateItem(item.id, {
+                                  heightMm: e.target.value === "" ? null : Number(e.target.value),
+                                })
+                              }
+                              className="h-7 w-16 md:w-full rounded border border-slate-200 bg-white px-1 text-right text-xs tabular-nums"
+                              placeholder="H"
+                              title="高度 H (mm)"
+                            />
+                          ) : (
+                            <span className="hidden md:inline-block text-center text-[11px] text-slate-300">—</span>
+                          )}
+                          {/* D (mm) */}
+                          {item.pricingKind === "CABINET_LENGTH" ? (
+                            <input
+                              type="number"
+                              min={0}
+                              value={item.depthMm ?? ""}
+                              onChange={(e) =>
+                                updateItem(item.id, {
+                                  depthMm: e.target.value === "" ? null : Number(e.target.value),
+                                })
+                              }
+                              className="h-7 w-14 md:w-full rounded border border-slate-200 bg-white px-1 text-right text-xs tabular-nums"
+                              placeholder="D"
+                              title="深度 D (mm)"
+                            />
+                          ) : (
+                            <span className="hidden md:inline-block text-center text-[11px] text-slate-300">—</span>
+                          )}
+                          {/* 數量 */}
+                          <input
+                            type="number"
+                            min={0}
+                            step="any"
+                            value={item.qty}
+                            onChange={(e) =>
+                              updateItem(item.id, { qty: Math.max(0, Number(e.target.value) || 0) })
+                            }
+                            className="h-7 w-12 md:w-full rounded border border-slate-200 bg-white px-1 text-right text-xs font-semibold tabular-nums"
+                            title="數量"
+                          />
+                          {/* 單位 */}
                           {switchUnits.length > 1 ? (
                             <select
                               value={item.unit}
                               onChange={(e) => updateItem(item.id, { unit: e.target.value })}
-                              className="h-7 rounded border border-blue-200 bg-blue-50 px-1 text-xs font-bold text-blue-700"
+                              className="h-7 w-[58px] md:w-full rounded border border-blue-200 bg-blue-50 px-1 text-xs font-bold text-blue-700"
                               title="切換計價顯示單位"
                             >
                               {switchUnits.map((u) => (
@@ -1474,60 +1493,58 @@ export default function ProjectQuotesPage() {
                               ))}
                             </select>
                           ) : (
-                            <span className="inline-flex h-7 items-center rounded bg-slate-100 px-1.5 text-[11px] text-slate-600">
+                            <span className="inline-flex h-7 w-[58px] md:w-full items-center justify-center rounded bg-slate-100 px-1.5 text-[11px] text-slate-600">
                               {item.unit}
                             </span>
                           )}
-                          <label className="flex items-center gap-0.5 text-[10px] text-slate-500">
-                            折
+                          {/* 折數 */}
+                          <input
+                            type="number"
+                            min={0}
+                            max={2}
+                            step="0.01"
+                            value={item.discount}
+                            onChange={(e) =>
+                              updateItem(item.id, { discount: Number(e.target.value) || 0 })
+                            }
+                            className="h-7 w-14 md:w-full rounded border border-slate-200 bg-white px-1 text-right text-xs tabular-nums"
+                            title="折數"
+                          />
+                          {/* 牌價 */}
+                          {item.catalogItemId == null ? (
                             <input
                               type="number"
                               min={0}
-                              max={2}
-                              step="0.01"
-                              value={item.discount}
+                              value={item.listPrice}
                               onChange={(e) =>
-                                updateItem(item.id, { discount: Number(e.target.value) || 0 })
+                                updateItem(item.id, { listPrice: Number(e.target.value) || 0 })
                               }
-                              className="h-7 w-12 rounded border border-slate-200 px-1 text-right text-xs"
+                              className="h-7 w-20 md:w-full rounded border border-slate-200 bg-white px-1 text-right text-xs tabular-nums"
+                              title="牌價"
                             />
-                          </label>
-                          {item.catalogItemId == null ? (
-                            <label className="flex items-center gap-0.5 text-[10px] text-slate-500">
-                              牌價
-                              <input
-                                type="number"
-                                min={0}
-                                value={item.listPrice}
-                                onChange={(e) =>
-                                  updateItem(item.id, { listPrice: Number(e.target.value) || 0 })
-                                }
-                                className="h-7 w-20 rounded border border-slate-200 px-1 text-right text-xs"
-                              />
-                            </label>
                           ) : (
-                            <span className="text-[11px] text-slate-500 whitespace-nowrap">
-                              牌 ${fmtNum(item.listPrice)}/{item.baseUnit}
+                            <span className="w-[84px] md:w-full text-right text-[11px] text-slate-500 tabular-nums whitespace-nowrap">
+                              ${fmtNum(item.listPrice)}/{item.baseUnit}
                             </span>
                           )}
-                          <div className="ml-auto flex items-center gap-2">
-                            <div className="text-right">
-                              <div className="text-xs font-extrabold text-slate-900">
-                                ${fmtInt(calc?.subtotal || 0)}
-                              </div>
-                              <div className="text-[10px] text-slate-400">
-                                {fmtNum(calc?.displayQty || 0)} {calc?.displayUnit}
-                                {calc && calc.volumeTotal > 0 ? ` ・ 材積${calc.volumeTotal}` : ""}
-                              </div>
+                          {/* 小計 */}
+                          <div className="ml-auto w-[92px] md:ml-0 md:w-full text-right tabular-nums">
+                            <div className="text-xs font-extrabold text-slate-900">
+                              ${fmtInt(calc?.subtotal || 0)}
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => removeItem(item.id)}
-                              className="rounded p-1 text-red-500 hover:bg-red-50"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            <div className="text-[10px] text-slate-400 whitespace-nowrap">
+                              {fmtNum(calc?.displayQty || 0)} {calc?.displayUnit}
+                              {calc && calc.volumeTotal > 0 ? `・${calc.volumeTotal}` : ""}
+                            </div>
                           </div>
+                          {/* 刪除 */}
+                          <button
+                            type="button"
+                            onClick={() => removeItem(item.id)}
+                            className="inline-flex h-7 w-[28px] shrink-0 items-center justify-center rounded p-1 text-red-500 hover:bg-red-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         </div>
 
                         {(calc?.minQtyApplied || calc?.rangeWarning || item.note) && (
