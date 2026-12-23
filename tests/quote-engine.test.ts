@@ -188,4 +188,61 @@ describe("連工帶料估價單核心試算引擎", () => {
     expect(forSales[0].costPrice).toBe(0);
     expect(forSales[0].quotePrice).toBe(sampleRates[0].quotePrice);
   });
+
+  it("自訂規格支援固定數值自動帶入，且超出範圍或不等於固定值會產生攔截違規", () => {
+    const customCat = {
+      ...DEFAULT_QUOTE_CATALOG_ITEMS.find((i) => i.name === "開放衣櫃")!,
+      id: "cat-custom-spec",
+      customSpecs: [
+        {
+          id: "s-h-fixed",
+          label: "高度 H",
+          dimensionKey: "heightMm" as const,
+          mode: "FIXED" as const,
+          fixedValue: 450,
+          unit: "mm",
+        },
+        {
+          id: "s-d-range",
+          label: "深度 D",
+          dimensionKey: "depthMm" as const,
+          mode: "RANGE" as const,
+          minValue: 300,
+          maxValue: 500,
+          unit: "mm",
+        },
+        {
+          id: "s-thickness",
+          label: "板厚",
+          mode: "FIXED" as const,
+          fixedValue: 18,
+          unit: "mm",
+        },
+      ],
+    };
+
+    const autoItem = createQuoteItemFromCatalog(customCat, 1, "i-spec");
+    expect(autoItem.heightMm).toBe(450); // 固定數值自動帶入
+    expect(autoItem.depthMm).toBe(500); // 預設 600 自動收斂至範圍上限 500
+
+    const validRes = calculateQuotation({
+      items: [autoItem],
+      includeFreight: false,
+      siteAddress: "",
+      freightRates: DEFAULT_QUOTE_FREIGHT_RATES,
+      catalogItems: [customCat],
+    });
+    expect(validRes.specViolations).toHaveLength(0);
+
+    const invalidRes = calculateQuotation({
+      items: [{ ...autoItem, heightMm: 500, depthMm: 600 }],
+      includeFreight: false,
+      siteAddress: "",
+      freightRates: DEFAULT_QUOTE_FREIGHT_RATES,
+      catalogItems: [customCat],
+    });
+    expect(invalidRes.specViolations).toHaveLength(1);
+    expect(invalidRes.specViolations[0].message).toContain("固定為 450mm");
+    expect(invalidRes.specViolations[0].message).toContain("須介於 300~500mm");
+  });
 });

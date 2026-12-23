@@ -26,6 +26,8 @@ import { DEFAULT_QUOTE_CATALOG_CATEGORIES } from "@/lib/quote-default-data";
 import {
   calculateQuotation,
   createQuoteItemFromCatalog,
+  formatCustomSpecSummary,
+  getEffectiveCatalogSpecs,
   getSwitchableUnits,
 } from "@/lib/quote-engine";
 import type {
@@ -430,6 +432,14 @@ export default function ProjectQuotesPage() {
       showToast("目前為範例練習模式，不會儲存或套用至正式案場", "info");
       return;
     }
+    if (totals.specViolations.length > 0) {
+      const first = totals.specViolations[0];
+      showToast(
+        `尚有 ${totals.specViolations.length} 項規格不符（例：「${first.itemName}」${first.message}），請修正後再儲存`,
+        "warning",
+      );
+      return;
+    }
     setSaving(true);
     try {
       const saveAsNew = Boolean(opts?.saveAsNew);
@@ -823,8 +833,9 @@ export default function ProjectQuotesPage() {
             </button>
             <button
               type="button"
-              disabled={saving || isPracticeMode}
+              disabled={saving || isPracticeMode || totals.specViolations.length > 0}
               onClick={() => handleSave({ saveAsNew: true })}
+              title={totals.specViolations.length > 0 ? "尚有規格不符項目，請先修正" : undefined}
               className="flex h-8 items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
             >
               <Copy className="h-3.5 w-3.5" /> 另存新版
@@ -832,8 +843,9 @@ export default function ProjectQuotesPage() {
             <button
               type="button"
               data-tour="save-btn"
-              disabled={saving || isPracticeMode}
+              disabled={saving || isPracticeMode || totals.specViolations.length > 0}
               onClick={() => handleSave()}
+              title={totals.specViolations.length > 0 ? "尚有規格不符項目，請先修正" : undefined}
               className="flex h-8 items-center gap-1 rounded-md bg-blue-600 px-3 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
             >
               <Save className="h-3.5 w-3.5" /> {saving ? "儲存中..." : "儲存"}
@@ -948,6 +960,26 @@ export default function ProjectQuotesPage() {
                         </span>
                       )}
                     </div>
+                    {(() => {
+                      const specs = getEffectiveCatalogSpecs(item);
+                      if (specs.length === 0) return null;
+                      return (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {specs.map((spec) => (
+                            <span
+                              key={spec.id}
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                spec.mode === "FIXED"
+                                  ? "bg-amber-50 text-amber-800"
+                                  : "bg-slate-100 text-slate-600"
+                              }`}
+                            >
+                              {formatCustomSpecSummary(spec)}
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </div>
                   <button
                     type="button"
@@ -1240,6 +1272,8 @@ export default function ProjectQuotesPage() {
                         ? "border-blue-200 bg-blue-50/70"
                         : item.kind === "SUBGROUP"
                         ? "border-amber-200 bg-amber-50/60 ml-4"
+                        : calc?.rangeWarning
+                        ? "border-amber-400 bg-amber-50/70 ml-6"
                         : "border-slate-200 bg-white ml-6 hover:border-slate-300"
                     }`}
                   >
@@ -1517,6 +1551,22 @@ export default function ProjectQuotesPage() {
               })}
             </div>
 
+            {/* 規格防呆嚴格攔截提示 */}
+            {totals.specViolations.length > 0 && (
+              <div className="border-t border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+                <div className="font-extrabold">
+                  ⚠️ 有 {totals.specViolations.length} 項品項規格不符，已暫停儲存與套用：
+                </div>
+                <ul className="mt-1 list-disc space-y-0.5 pl-5 text-[11px] font-medium">
+                  {totals.specViolations.map((v) => (
+                    <li key={v.lineId}>
+                      <span className="font-bold">{v.itemName}</span>：{v.message}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {/* 金額總計與回寫區 */}
             <div
               data-tour="totals-bar"
@@ -1562,8 +1612,9 @@ export default function ProjectQuotesPage() {
                 </select>
                 <button
                   type="button"
-                  disabled={saving || isPracticeMode}
+                  disabled={saving || isPracticeMode || totals.specViolations.length > 0}
                   onClick={() => handleSave({ applyToProject: true })}
+                  title={totals.specViolations.length > 0 ? "尚有規格不符項目，請先修正" : undefined}
                   className="flex h-8 items-center gap-1 rounded-md bg-emerald-600 px-3 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" /> 儲存並套用至案場報價

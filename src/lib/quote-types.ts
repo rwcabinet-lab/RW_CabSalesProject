@@ -4,6 +4,29 @@ export type QuoteLineKind = "GROUP" | "SUBGROUP" | "ITEM";
 
 export type QuotePrintMode = "DETAIL" | "DETAIL_NO_PRICE" | "SUMMARY";
 
+export type QuoteSpecMode = "RANGE" | "FIXED";
+
+export type QuoteSpecDimensionKey = "widthMm" | "heightMm" | "depthMm";
+
+export interface QuoteCustomSpec {
+  id: string;
+  /** 規格欄位名稱（例如：寬度 W、高度 H、深度 D、板厚、孔徑） */
+  label: string;
+  /** 若綁定 W/H/D 尺寸欄位，可自動帶入固定數值並執行嚴格防呆攔截 */
+  dimensionKey?: QuoteSpecDimensionKey;
+  mode: QuoteSpecMode;
+  fixedValue?: number | null;
+  minValue?: number | null;
+  maxValue?: number | null;
+  unit?: string;
+}
+
+export interface QuoteSpecViolation {
+  lineId: string;
+  itemName: string;
+  message: string;
+}
+
 export interface QuoteCompanyHeader {
   companyName: string;
   address: string;
@@ -28,6 +51,7 @@ export interface QuoteCatalogItem {
   note?: string;
   active: boolean;
   sortOrder: number;
+  customSpecs?: QuoteCustomSpec[];
 }
 
 export interface QuoteFreightRate {
@@ -124,6 +148,7 @@ export interface QuoteTotalsCalculated {
   subtotal: number;
   taxAmount: number;
   totalAmount: number;
+  specViolations: QuoteSpecViolation[];
 }
 
 export interface QuotationVersion {

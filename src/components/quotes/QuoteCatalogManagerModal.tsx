@@ -1,13 +1,16 @@
 "use client";
 
 import { useState } from "react";
-import { Plus, Save, Search, Trash2, X } from "lucide-react";
+import { Plus, Save, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { DEFAULT_QUOTE_CATALOG_CATEGORIES } from "@/lib/quote-default-data";
+import { getEffectiveCatalogSpecs } from "@/lib/quote-engine";
 import type {
   QuoteCatalogItem,
   QuoteCatalogPayload,
   QuoteCompanyHeader,
+  QuoteCustomSpec,
   QuoteFreightRate,
+  QuoteSpecDimensionKey,
   QuoteTermTemplate,
 } from "@/lib/quote-types";
 
@@ -38,6 +41,49 @@ export function QuoteCatalogManagerModal({
   );
   const [terms, setTerms] = useState<QuoteTermTemplate[]>(() => structuredClone(catalog.terms));
   const [header, setHeader] = useState<QuoteCompanyHeader>(() => structuredClone(catalog.header));
+  const [editingSpecItemId, setEditingSpecItemId] = useState<string | null>(null);
+  const [draftSpecs, setDraftSpecs] = useState<QuoteCustomSpec[]>([]);
+
+  const editingSpecItem = editingSpecItemId
+    ? items.find((i) => i.id === editingSpecItemId) || null
+    : null;
+
+  const openSpecEditor = (item: QuoteCatalogItem) => {
+    setEditingSpecItemId(item.id);
+    setDraftSpecs(structuredClone(getEffectiveCatalogSpecs(item)));
+  };
+
+  const applyDraftSpecs = () => {
+    if (!editingSpecItemId) return;
+    for (const s of draftSpecs) {
+      if (!s.label.trim()) {
+        setErrorMsg("自訂規格欄位名稱不可為空白");
+        return;
+      }
+      if (s.mode === "FIXED" && (s.fixedValue == null || !Number.isFinite(s.fixedValue))) {
+        setErrorMsg(`「${s.label}」設定為固定數值時，請填入有效數字`);
+        return;
+      }
+      if (
+        s.mode === "RANGE" &&
+        s.minValue != null &&
+        s.maxValue != null &&
+        s.minValue > s.maxValue
+      ) {
+        setErrorMsg(`「${s.label}」的最小值不可大於最大值`);
+        return;
+      }
+    }
+    setErrorMsg(null);
+    setItems((prev) =>
+      prev.map((row) =>
+        row.id === editingSpecItemId
+          ? { ...row, customSpecs: draftSpecs.map((s) => ({ ...s, label: s.label.trim() })) }
+          : row,
+      ),
+    );
+    setEditingSpecItemId(null);
+  };
 
   if (!isOpen) return null;
 
@@ -225,6 +271,7 @@ export function QuoteCatalogManagerModal({
                       <th className="w-20 px-2 py-2 text-right">最小量</th>
                       <th className="w-24 px-2 py-2 text-right">牌價 (元)</th>
                       <th className="w-20 px-2 py-2 text-center">不計材積</th>
+                      <th className="w-24 px-2 py-2 text-center">自訂規格</th>
                       <th className="w-16 px-2 py-2 text-center">啟用</th>
                       <th className="w-12 px-2 py-2 text-center">刪除</th>
                     </tr>
@@ -301,6 +348,26 @@ export function QuoteCatalogManagerModal({
                               onChange={(e) => update({ excludeVolume: e.target.checked })}
                               className="h-3.5 w-3.5 accent-blue-600"
                             />
+                          </td>
+                          <td className="px-2 py-1.5 text-center">
+                            {(() => {
+                              const specCount = getEffectiveCatalogSpecs(item).length;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => openSpecEditor(item)}
+                                  className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-bold transition ${
+                                    specCount > 0
+                                      ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                                  }`}
+                                  title="設定數值範圍或固定數值（僅內部核對與防呆用）"
+                                >
+                                  <SlidersHorizontal className="h-3 w-3" />
+                                  {specCount > 0 ? `規格 (${specCount})` : "設定"}
+                                </button>
+                              );
+                            })()}
                           </td>
                           <td className="px-2 py-1.5 text-center">
                             <input
@@ -549,6 +616,197 @@ export function QuoteCatalogManagerModal({
           </button>
         </div>
       </div>
+
+      {/* 自訂規格條件子視窗（僅供內部選品項與防呆核對，不印在正式估價單上） */}
+      {editingSpecItem && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  自訂規格設定 — {editingSpecItem.name}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  僅供內部選品項與嚴格防呆核對（超出範圍或不等於固定值將黃底提醒並攔截儲存），不會印在客戶正式估價單上。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingSpecItemId(null)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="max-h-[55vh] space-y-2.5 overflow-y-auto p-4">
+              {draftSpecs.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-200 px-4 py-6 text-center text-xs text-slate-400">
+                  尚未設定自訂規格條件，點擊下方按鈕新增「數值範圍」或「固定數值」。
+                </div>
+              ) : (
+                draftSpecs.map((spec) => {
+                  const updateSpec = (patch: Partial<QuoteCustomSpec>) => {
+                    setDraftSpecs((prev) =>
+                      prev.map((row) => (row.id === spec.id ? { ...row, ...patch } : row)),
+                    );
+                  };
+                  return (
+                    <div
+                      key={spec.id}
+                      className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-xs"
+                    >
+                      <select
+                        value={spec.dimensionKey || "custom"}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === "widthMm") {
+                            updateSpec({ dimensionKey: "widthMm", label: "寬度 W", unit: "mm" });
+                          } else if (v === "heightMm") {
+                            updateSpec({ dimensionKey: "heightMm", label: "高度 H", unit: "mm" });
+                          } else if (v === "depthMm") {
+                            updateSpec({ dimensionKey: "depthMm", label: "深度 D", unit: "mm" });
+                          } else {
+                            updateSpec({ dimensionKey: undefined });
+                          }
+                        }}
+                        className="h-8 rounded border border-slate-300 bg-white px-2 text-xs font-semibold"
+                      >
+                        <option value="widthMm">寬度 W</option>
+                        <option value="heightMm">高度 H</option>
+                        <option value="depthMm">深度 D</option>
+                        <option value="custom">其他欄位</option>
+                      </select>
+
+                      <input
+                        type="text"
+                        value={spec.label}
+                        onChange={(e) => updateSpec({ label: e.target.value })}
+                        placeholder="欄位名稱（如板厚）"
+                        className="h-8 w-28 rounded border border-slate-300 bg-white px-2 text-xs"
+                      />
+
+                      <select
+                        value={spec.mode}
+                        onChange={(e) =>
+                          updateSpec({
+                            mode: e.target.value as "RANGE" | "FIXED",
+                            dimensionKey: spec.dimensionKey as QuoteSpecDimensionKey | undefined,
+                          })
+                        }
+                        className="h-8 rounded border border-blue-200 bg-blue-50 px-2 text-xs font-bold text-blue-700"
+                      >
+                        <option value="RANGE">數值範圍</option>
+                        <option value="FIXED">固定數值</option>
+                      </select>
+
+                      {spec.mode === "FIXED" ? (
+                        <input
+                          type="number"
+                          step="any"
+                          value={spec.fixedValue ?? ""}
+                          onChange={(e) =>
+                            updateSpec({
+                              fixedValue: e.target.value === "" ? null : Number(e.target.value),
+                            })
+                          }
+                          placeholder="固定值"
+                          className="h-8 w-24 rounded border border-slate-300 bg-white px-2 text-right text-xs font-semibold"
+                        />
+                      ) : (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            step="any"
+                            value={spec.minValue ?? ""}
+                            onChange={(e) =>
+                              updateSpec({
+                                minValue: e.target.value === "" ? null : Number(e.target.value),
+                              })
+                            }
+                            placeholder="最小值"
+                            className="h-8 w-20 rounded border border-slate-300 bg-white px-2 text-right text-xs"
+                          />
+                          <span className="text-slate-400">~</span>
+                          <input
+                            type="number"
+                            step="any"
+                            value={spec.maxValue ?? ""}
+                            onChange={(e) =>
+                              updateSpec({
+                                maxValue: e.target.value === "" ? null : Number(e.target.value),
+                              })
+                            }
+                            placeholder="最大值"
+                            className="h-8 w-20 rounded border border-slate-300 bg-white px-2 text-right text-xs"
+                          />
+                        </div>
+                      )}
+
+                      <input
+                        type="text"
+                        value={spec.unit || ""}
+                        onChange={(e) => updateSpec({ unit: e.target.value })}
+                        placeholder="單位"
+                        className="h-8 w-14 rounded border border-slate-300 bg-white px-1.5 text-center text-xs"
+                      />
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftSpecs((prev) => prev.filter((row) => row.id !== spec.id))
+                        }
+                        className="ml-auto rounded p-1 text-red-500 hover:bg-red-50"
+                        title="刪除此規格"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+
+              <button
+                type="button"
+                onClick={() =>
+                  setDraftSpecs((prev) => [
+                    ...prev,
+                    {
+                      id: `spec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                      label: "高度 H",
+                      dimensionKey: "heightMm",
+                      mode: "RANGE",
+                      minValue: null,
+                      maxValue: null,
+                      unit: "mm",
+                    },
+                  ])
+                }
+                className="flex h-8 items-center gap-1 rounded-md border border-dashed border-blue-300 bg-blue-50/50 px-3 text-xs font-bold text-blue-700 hover:bg-blue-50"
+              >
+                <Plus className="h-3.5 w-3.5" /> 新增規格條件
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2.5">
+              <button
+                type="button"
+                onClick={() => setEditingSpecItemId(null)}
+                className="h-8 rounded-md border border-slate-300 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-100"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={applyDraftSpecs}
+                className="h-8 rounded-md bg-blue-600 px-3 text-xs font-bold text-white hover:bg-blue-700"
+              >
+                套用規格設定
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

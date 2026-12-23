@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { BadRequestError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import {
   DEFAULT_QUOTE_CATALOG_ITEMS,
@@ -12,6 +13,7 @@ import type {
   QuoteCatalogItem,
   QuoteCatalogPayload,
   QuoteCompanyHeader,
+  QuoteCustomSpec,
   QuoteFreightRate,
   QuoteLineItem,
   QuotePricingKind,
@@ -88,7 +90,9 @@ function mapCatalogRow(row: {
   note: string | null;
   active: boolean;
   sortOrder: number;
+  customSpecsJson?: string;
 }): QuoteCatalogItem {
+  const customSpecs = parseJsonSafe<QuoteCustomSpec[]>(row.customSpecsJson, []);
   return {
     id: row.id,
     category: row.category,
@@ -105,6 +109,7 @@ function mapCatalogRow(row: {
     note: row.note || undefined,
     active: Boolean(row.active),
     sortOrder: row.sortOrder,
+    customSpecs: Array.isArray(customSpecs) ? customSpecs : [],
   };
 }
 
@@ -292,11 +297,15 @@ export async function saveQuoteCatalog(input: {
         note: string | null;
         active: boolean;
         sortOrder: number;
+        customSpecsJson: string;
       }> = [];
       const toUpdate: Promise<unknown>[] = [];
 
       input.items.forEach((item, idx) => {
         const nextSort = item.sortOrder ?? idx + 1;
+        const customSpecsJson = JSON.stringify(
+          Array.isArray(item.customSpecs) ? item.customSpecs : [],
+        );
         const normalized = {
           category: item.category,
           name: item.name.trim(),
@@ -312,6 +321,7 @@ export async function saveQuoteCatalog(input: {
           note: item.note ?? null,
           active: item.active !== false,
           sortOrder: nextSort,
+          customSpecsJson,
         };
         const prev = existingById.get(item.id);
         if (!prev) {
@@ -331,7 +341,8 @@ export async function saveQuoteCatalog(input: {
             prev.excludeVolume !== normalized.excludeVolume ||
             (prev.note ?? null) !== normalized.note ||
             prev.active !== normalized.active ||
-            prev.sortOrder !== normalized.sortOrder;
+            prev.sortOrder !== normalized.sortOrder ||
+            (prev.customSpecsJson || "[]") !== normalized.customSpecsJson;
           if (changed) {
             toUpdate.push(
               tx.quoteCatalogItem.update({
@@ -621,6 +632,15 @@ export async function saveProjectQuotation(params: {
     freightManualOverride: input.freightManualOverride ?? null,
     catalogItems: catalog.items,
   });
+
+  if (calc.specViolations.length > 0) {
+    const preview = calc.specViolations
+      .slice(0, 3)
+      .map((v) => `「${v.itemName}」${v.message}`)
+      .join("；");
+    const more = calc.specViolations.length > 3 ? ` 等共 ${calc.specViolations.length} 項` : "";
+    throw new BadRequestError(`規格防呆檢核未通過，請修正後再儲存：${preview}${more}`);
+  }
 
   const existing = input.id
     ? await prisma.quotation.findFirst({

@@ -1,8 +1,10 @@
 import type {
   QuoteCatalogItem,
+  QuoteCustomSpec,
   QuoteFreightRate,
   QuoteLineCalculated,
   QuoteLineItem,
+  QuoteSpecViolation,
   QuoteTotalsCalculated,
 } from "./quote-types";
 
@@ -25,6 +27,55 @@ export function isValueInRange(val: number | null | undefined, rangeStr?: string
   const parsed = parseDimensionRange(rangeStr);
   if (!parsed) return true;
   return val >= parsed[0] && val <= parsed[1];
+}
+
+/**
+ * 取得品項實際生效的規格條件：
+ * - 若主管有設定自訂規格（customSpecs），以 customSpecs 為準
+ * - 否則自動相容轉換舊版匯入之 heightRange / depthRange
+ */
+export function getEffectiveCatalogSpecs(cat?: QuoteCatalogItem): QuoteCustomSpec[] {
+  if (!cat) return [];
+  if (Array.isArray(cat.customSpecs) && cat.customSpecs.length > 0) {
+    return cat.customSpecs;
+  }
+  const derived: QuoteCustomSpec[] = [];
+  const hParsed = parseDimensionRange(cat.heightRange);
+  if (hParsed) {
+    derived.push({
+      id: `${cat.id}_h_legacy`,
+      label: "高度 H",
+      dimensionKey: "heightMm",
+      mode: "RANGE",
+      minValue: hParsed[0],
+      maxValue: hParsed[1],
+      unit: "mm",
+    });
+  }
+  const dParsed = parseDimensionRange(cat.depthRange);
+  if (dParsed) {
+    derived.push({
+      id: `${cat.id}_d_legacy`,
+      label: "深度 D",
+      dimensionKey: "depthMm",
+      mode: "RANGE",
+      minValue: dParsed[0],
+      maxValue: dParsed[1],
+      unit: "mm",
+    });
+  }
+  return derived;
+}
+
+/** 將單一規格條件轉為簡短內部顯示文字 */
+export function formatCustomSpecSummary(spec: QuoteCustomSpec): string {
+  const unit = spec.unit ? ` ${spec.unit}` : "";
+  if (spec.mode === "FIXED") {
+    return `${spec.label} 固定 ${spec.fixedValue ?? "—"}${unit}`;
+  }
+  const min = spec.minValue != null ? spec.minValue : "不限";
+  const max = spec.maxValue != null ? spec.maxValue : "不限";
+  return `${spec.label} ${min}~${max}${unit}`;
 }
 
 /** 取得該品項可切換的計價單位清單 */
@@ -174,16 +225,37 @@ function calculateLeafItem(
     subtotal = Math.round(displayUnitPrice * effectiveQty);
   }
 
-  // 檢查高／深適用範圍警示
-  let rangeWarning: string | undefined;
+  // 檢查自訂規格與舊版高／深適用範圍防呆
+  const violationMessages: string[] = [];
   const cat = item.catalogItemId ? catalogMap?.get(item.catalogItemId) : undefined;
   if (cat) {
-    if (h > 0 && cat.heightRange && !isValueInRange(h, cat.heightRange)) {
-      rangeWarning = `高度建議 ${cat.heightRange}`;
-    } else if (d > 0 && cat.depthRange && !isValueInRange(d, cat.depthRange)) {
-      rangeWarning = `深度建議 ${cat.depthRange}`;
+    const specs = getEffectiveCatalogSpecs(cat);
+    for (const spec of specs) {
+      if (!spec.dimensionKey) continue;
+      const val =
+        spec.dimensionKey === "widthMm"
+          ? w
+          : spec.dimensionKey === "heightMm"
+          ? h
+          : d;
+      if (val <= 0) continue;
+      const unit = spec.unit || "mm";
+      if (spec.mode === "FIXED") {
+        if (spec.fixedValue != null && Number.isFinite(spec.fixedValue) && val !== spec.fixedValue) {
+          violationMessages.push(`${spec.label} 必須固定為 ${spec.fixedValue}${unit}（目前 ${val}${unit}）`);
+        }
+      } else {
+        const minOk = spec.minValue == null || !Number.isFinite(spec.minValue) || val >= spec.minValue;
+        const maxOk = spec.maxValue == null || !Number.isFinite(spec.maxValue) || val <= spec.maxValue;
+        if (!minOk || !maxOk) {
+          const minTxt = spec.minValue != null && Number.isFinite(spec.minValue) ? spec.minValue : "不限";
+          const maxTxt = spec.maxValue != null && Number.isFinite(spec.maxValue) ? spec.maxValue : "不限";
+          violationMessages.push(`${spec.label} 須介於 ${minTxt}~${maxTxt}${unit}（目前 ${val}${unit}）`);
+        }
+      }
     }
   }
+  const rangeWarning = violationMessages.length > 0 ? violationMessages.join("；") : undefined;
 
   return {
     id: item.id,
@@ -233,6 +305,7 @@ export function calculateQuotation(params: {
   let itemsSubtotal = 0;
   let itemsListTotal = 0;
   let totalVolume = 0;
+  const specViolations: QuoteSpecViolation[] = [];
 
   const flushSubgroup = () => {
     if (!currentSubgroup) return;
@@ -304,6 +377,13 @@ export function calculateQuotation(params: {
     } else {
       const calc = calculateLeafItem(item, catalogMap);
       lineResults[item.id] = calc;
+      if (calc.rangeWarning) {
+        specViolations.push({
+          lineId: item.id,
+          itemName: item.name,
+          message: calc.rangeWarning,
+        });
+      }
       if (currentSubgroup) {
         subChildSubtotal += calc.subtotal;
         subChildListTotal += calc.listSubtotal;
@@ -353,18 +433,44 @@ export function calculateQuotation(params: {
     subtotal,
     taxAmount,
     totalAmount,
+    specViolations,
   };
 }
 
-/** 產生新的估價單細項（由品項目錄拖曳或點擊加入） */
+/** 產生新的估價單細項（由品項目錄拖曳或點擊加入；自動連動固定數值規格） */
 export function createQuoteItemFromCatalog(
   cat: QuoteCatalogItem,
   defaultDiscount: number,
   id: string,
 ): QuoteLineItem {
-  const defaultWidth = cat.pricingKind === "CABINET_LENGTH" ? 1200 : cat.pricingKind === "AREA_CAI" ? 500 : cat.pricingKind === "LENGTH_STEP" ? 1000 : null;
-  const defaultHeight = cat.pricingKind === "CABINET_LENGTH" ? 2400 : cat.pricingKind === "AREA_CAI" ? 600 : null;
-  const defaultDepth = cat.pricingKind === "CABINET_LENGTH" ? 600 : null;
+  let defaultWidth: number | null =
+    cat.pricingKind === "CABINET_LENGTH" ? 1200 : cat.pricingKind === "AREA_CAI" ? 500 : cat.pricingKind === "LENGTH_STEP" ? 1000 : null;
+  let defaultHeight: number | null =
+    cat.pricingKind === "CABINET_LENGTH" ? 2400 : cat.pricingKind === "AREA_CAI" ? 600 : null;
+  let defaultDepth: number | null =
+    cat.pricingKind === "CABINET_LENGTH" ? 600 : null;
+
+  const specs = getEffectiveCatalogSpecs(cat);
+  for (const spec of specs) {
+    if (!spec.dimensionKey) continue;
+    const applyDim = (cur: number | null): number | null => {
+      if (spec.mode === "FIXED" && spec.fixedValue != null && Number.isFinite(spec.fixedValue)) {
+        return spec.fixedValue;
+      }
+      if (spec.mode === "RANGE") {
+        const minV = spec.minValue != null && Number.isFinite(spec.minValue) ? spec.minValue : null;
+        const maxV = spec.maxValue != null && Number.isFinite(spec.maxValue) ? spec.maxValue : null;
+        if (cur == null) return minV ?? maxV ?? null;
+        if (minV != null && cur < minV) return minV;
+        if (maxV != null && cur > maxV) return maxV;
+      }
+      return cur;
+    };
+
+    if (spec.dimensionKey === "widthMm") defaultWidth = applyDim(defaultWidth);
+    else if (spec.dimensionKey === "heightMm") defaultHeight = applyDim(defaultHeight);
+    else if (spec.dimensionKey === "depthMm") defaultDepth = applyDim(defaultDepth);
+  }
 
   return {
     id,

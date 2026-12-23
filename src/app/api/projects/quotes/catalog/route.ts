@@ -94,6 +94,45 @@ export async function PUT(req: NextRequest) {
         ) {
           return NextResponse.json({ error: "品項資料不完整或牌價格式無效" }, { status: 400 });
         }
+        if (item.customSpecs !== undefined) {
+          if (!Array.isArray(item.customSpecs)) {
+            return NextResponse.json({ error: "自訂規格格式無效" }, { status: 400 });
+          }
+          for (const spec of item.customSpecs) {
+            if (
+              !spec ||
+              typeof spec.id !== "string" ||
+              typeof spec.label !== "string" ||
+              !spec.label.trim() ||
+              (spec.mode !== "RANGE" && spec.mode !== "FIXED")
+            ) {
+              return NextResponse.json({ error: "自訂規格欄位名稱或模式無效" }, { status: 400 });
+            }
+            if (
+              spec.mode === "FIXED" &&
+              (typeof spec.fixedValue !== "number" || !Number.isFinite(spec.fixedValue))
+            ) {
+              return NextResponse.json(
+                { error: `「${item.name}」的固定數值規格「${spec.label}」須填入有效數字` },
+                { status: 400 },
+              );
+            }
+            if (spec.mode === "RANGE") {
+              const hasMin = spec.minValue != null;
+              const hasMax = spec.maxValue != null;
+              if (
+                (hasMin && (typeof spec.minValue !== "number" || !Number.isFinite(spec.minValue))) ||
+                (hasMax && (typeof spec.maxValue !== "number" || !Number.isFinite(spec.maxValue))) ||
+                (hasMin && hasMax && spec.minValue > spec.maxValue)
+              ) {
+                return NextResponse.json(
+                  { error: `「${item.name}」的範圍規格「${spec.label}」上下限無效` },
+                  { status: 400 },
+                );
+              }
+            }
+          }
+        }
       }
       payload.items = body.items;
     }
